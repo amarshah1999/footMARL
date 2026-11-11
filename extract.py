@@ -1,0 +1,244 @@
+"""Turn one SkillCorner open-data frame into the footMARL frame.
+
+The tracking file is metres with the origin at the pitch centre (SkillCorner
+Open Data README). ``home_team_side`` says which way home attacks in each
+period. A ``right_to_left`` period is rotated 180 degrees so home attacks
+increasing x, which is the databallpy frame the runner stores.
+
+The default frame is Sydney's corner kick: match 1996435, frame 42677.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+FRAME_RATE = 10
+CORNER_FRAME_ID = 42677
+_FRAME_RE = re.compile(rb'"frame"\s*:\s*(\d+)')
+_PERIOD_RE = re.compile(rb'"period"\s*:\s*(null|\d+)')
+_CLOCK_RE = re.compile(r"(\d+):(\d+):(\d+)(?:\.(\d+))?")
+
+
+def match_clock(timestamp: str | None) -> str | None:
+    if not timestamp:
+        return None
+    parsed = _CLOCK_RE.fullmatch(timestamp)
+    if parsed is None:
+        return timestamp
+    hours, minutes, seconds, _fraction = parsed.groups()
+    total_minutes = int(hours) * 60 + int(minutes)
+    return f"{total_minutes}:{int(seconds):02d}"
+
+
+@dataclass
+class RosterPlayer:
+    side: str
+    shirt: str
+
+
+class Game:
+    def __init__(self, directory: Path) -> None:
+        self.directory = directory
+        match_path = next(directory.glob("*_match.json"))
+        tracking = next(directory.glob("*_tracking_extrapolated.jsonl"))
+        self.tracking_path = tracking
+        self.match = json.loads(match_path.read_text())
+        self.id = str(self.match["id"])
+        self.home_team = self.match["home_team"]["short_name"]
+        self.away_team = self.match["away_team"]["short_name"]
+        self.pitch_length = float(self.match["pitch_length"])
+        self.pitch_width = float(self.match["pitch_width"])
+        self.flip_periods = {
+            period
+            for period, side in enumerate(self.match["home_team_side"], start=1)
+            if side == "right_to_left"
+        }
+        home_id = self.match["home_team"]["id"]
+        self.roster: dict[int, RosterPlayer] = {}
+        for player in self.match["players"]:
+            side = "home" if player["team_id"] == home_id else "away"
+            self.roster[int(player["id"])] = RosterPlayer(side, str(player["number"]))
+        self.ids: list[int] = []
+        self.offsets: list[int] = []
+        self.periods: list[int | None] = []
+        self.index_of: dict[int, int] = {}
+        self._index(tracking)
+
+    def _index(self, path: Path) -> None:
+        with path.open("rb") as handle:
+            while True:
+                offset = handle.tell()
+                line = handle.readline()
+                if not line:
+                    break
+                found = _FRAME_RE.search(line)
+                if found is None:
+                    continue
+                frame_id = int(found.group(1))
+                if frame_id in self.index_of:
+                    raise ValueError(f"duplicate frame {frame_id} in {path.name}")
+                period_match = _PERIOD_RE.search(line)
+                period = None
+                if period_match and period_match.group(1) != b"null":
+                    period = int(period_match.group(1))
+                self.index_of[frame_id] = len(self.ids)
+                self.ids.append(frame_id)
+                self.offsets.append(offset)
+                self.periods.append(period)
+
+    @property
+    def label(self) -> str:
+        return f"{self.home_team} v {self.away_team}"
+
+    @property
+    def min_frame(self) -> int:
+        return self.ids[0]
+
+    @property
+    def max_frame(self) -> int:
+        return self.ids[-1]
+
+    @property
+    def default_frame_id(self) -> int:
+        if CORNER_FRAME_ID in self.index_of:
+            return CORNER_FRAME_ID
+        return self.ids[len(self.ids) // 2]
+
+    def summary(self) -> dict:
+        spans: list[dict] = []
+        for frame_id, period in zip(self.ids, self.periods):
+            if period is None:
+                continue
+            if not spans or spans[-1]["id"] != period:
+                spans.append({"id": period, "minFrame": frame_id, "maxFrame": frame_id})
+            else:
+                spans[-1]["maxFrame"] = frame_id
+        return {
+            "id": self.id,
+            "label": self.label,
+            "date": self.match["date_time"][:10],
+            "homeTeam": self.home_team,
+            "awayTeam": self.away_team,
+            "frameRate": FRAME_RATE,
+            "minFrame": self.min_frame,
+            "maxFrame": self.max_frame,
+            "defaultFrameId": self.default_frame_id,
+            "pitch": {"length": self.pitch_length, "width": self.pitch_width},
+            "periods": spans,
+            "markers": (
+                [{"frameId": CORNER_FRAME_ID, "label": "Corner kick"}]
+                if CORNER_FRAME_ID in self.index_of
+                else []
+            ),
+        }
+
+    def _nearest(self, frame_id: int) -> int:
+        if frame_id in self.index_of:
+            return self.index_of[frame_id]
+        ids = self.ids
+        lo, hi = 0, len(ids)
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if ids[mid] < frame_id:
+                lo = mid + 1
+            else:
+                hi = mid
+        if lo <= 0:
+            return 0
+        if lo >= len(ids):
+            return len(ids) - 1
+        before = lo - 1
+        if frame_id - ids[before] <= ids[lo] - frame_id:
+            return before
+        return lo
+
+    def _read(self, position: int) -> dict:
+        with self.tracking_path.open("rb") as handle:
+            handle.seek(self.offsets[position])
+            return json.loads(handle.readline())
+
+    def extract(self, frame_id: int) -> dict:
+        position = self._nearest(frame_id)
+        raw = self._read(position)
+        period = self.periods[position]
+        sign = -1.0 if period in self.flip_periods else 1.0
+        previous = self._read(position - 1) if position else None
+        prev_period = self.periods[position - 1] if position else None
+        same_period = previous is not None and prev_period == period
+        prev_by_id = {}
+        if same_period:
+            prev_by_id = {
+                int(player["player_id"]): player
+                for player in previous.get("player_data") or []
+            }
+        gap = self.ids[position] - self.ids[position - 1] if same_period else 0
+        dt = gap / FRAME_RATE if gap else None
+
+        home: list[dict] = []
+        away: list[dict] = []
+        for player in raw.get("player_data") or []:
+            if player.get("x") is None or player.get("y") is None:
+                continue
+            roster = self.roster.get(int(player["player_id"]))
+            if roster is None:
+                continue
+            earlier = prev_by_id.get(int(player["player_id"]))
+            vx = vy = 0.0
+            if dt and earlier and earlier.get("x") is not None and earlier.get("y") is not None:
+                vx = (player["x"] - earlier["x"]) / dt * sign
+                vy = (player["y"] - earlier["y"]) / dt * sign
+            row = {
+                "id": roster.shirt,
+                "x": round(player["x"] * sign, 2),
+                "y": round(player["y"] * sign, 2),
+                "vx": round(vx, 2),
+                "vy": round(vy, 2),
+            }
+            (home if roster.side == "home" else away).append(row)
+        home.sort(key=lambda row: int(row["id"]))
+        away.sort(key=lambda row: int(row["id"]))
+
+        ball_raw = raw.get("ball_data") or {}
+        ball = None
+        if ball_raw.get("x") is not None and ball_raw.get("y") is not None:
+            ball = {
+                "x": round(ball_raw["x"] * sign, 2),
+                "y": round(ball_raw["y"] * sign, 2),
+                "z": round(float(ball_raw.get("z") or 0.0), 2),
+            }
+
+        resolved = self.ids[position]
+        return {
+            "gameId": self.id,
+            "frameId": resolved,
+            "requestedFrameId": frame_id,
+            "period": period,
+            "timestamp": raw.get("timestamp"),
+            "clock": match_clock(raw.get("timestamp")),
+            "nextFrameId": self.ids[position + 1] if position + 1 < len(self.ids) else None,
+            "prevFrameId": self.ids[position - 1] if position else None,
+            "frame": {
+                "pitch_length": self.pitch_length,
+                "pitch_width": self.pitch_width,
+                "ball": ball,
+                "home": home,
+                "away": away,
+            },
+        }
+
+
+def open_library(root: Path) -> dict[str, Game]:
+    games: dict[str, Game] = {}
+    if not root.exists():
+        return games
+    for directory in sorted(path for path in root.iterdir() if path.is_dir()):
+        if not any(directory.glob("*_match.json")):
+            continue
+        if not any(directory.glob("*_tracking_extrapolated.jsonl")):
+            continue
+        game = Game(directory)
+        games[game.id] = game
+    return games
