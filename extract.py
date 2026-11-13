@@ -10,13 +10,16 @@ The default frame is Sydney's corner kick: match 1996435, frame 42677.
 
 from __future__ import annotations
 
+import csv
 import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
 
 FRAME_RATE = 10
+DEMO_GAME_ID = "1996435"
 CORNER_FRAME_ID = 42677
+CORNER_LOOKBACK = 160
 _FRAME_RE = re.compile(rb'"frame"\s*:\s*(\d+)')
 _PERIOD_RE = re.compile(rb'"period"\s*:\s*(null|\d+)')
 _CLOCK_RE = re.compile(r"(\d+):(\d+):(\d+)(?:\.(\d+))?")
@@ -65,6 +68,7 @@ class Game:
         self.offsets: list[int] = []
         self.periods: list[int | None] = []
         self.index_of: dict[int, int] = {}
+        self._corners: list[tuple[int, int, str]] | None = None
         self._index(tracking)
 
     def _index(self, path: Path) -> None:
@@ -103,7 +107,7 @@ class Game:
 
     @property
     def default_frame_id(self) -> int:
-        if CORNER_FRAME_ID in self.index_of:
+        if self.id == DEMO_GAME_ID and CORNER_FRAME_ID in self.index_of:
             return CORNER_FRAME_ID
         return self.ids[len(self.ids) // 2]
 
@@ -130,7 +134,7 @@ class Game:
             "periods": spans,
             "markers": (
                 [{"frameId": CORNER_FRAME_ID, "label": "Corner kick"}]
-                if CORNER_FRAME_ID in self.index_of
+                if self.id == DEMO_GAME_ID and CORNER_FRAME_ID in self.index_of
                 else []
             ),
         }
@@ -159,6 +163,48 @@ class Game:
         with self.tracking_path.open("rb") as handle:
             handle.seek(self.offsets[position])
             return json.loads(handle.readline())
+
+    def attacking_side(self, frame_id: int) -> str | None:
+        """Team taking the corner that covers this frame, or None in open play.
+
+        A ``corner_reception`` is won by the team that took the corner. A
+        ``corner_interception`` is won by the other team, so they were defending.
+        The window runs from 16 seconds before the first contact through the
+        end of that possession.
+        """
+        if self._corners is None:
+            self._corners = self._read_corners()
+        covering = [
+            (contact, attacking)
+            for contact, end, attacking in self._corners
+            if contact - CORNER_LOOKBACK <= frame_id <= end
+        ]
+        if not covering:
+            return None
+        contact, attacking = min(covering, key=lambda item: (item[0] < frame_id, abs(item[0] - frame_id)))
+        return attacking
+
+    def _read_corners(self) -> list[tuple[int, int, str]]:
+        path = self.directory / f"{self.id}_dynamic_events.csv"
+        if not path.exists():
+            return []
+        home_id = str(self.match["home_team"]["id"])
+        corners: list[tuple[int, int, str]] = []
+        with path.open(newline="") as handle:
+            for row in csv.DictReader(handle):
+                if row["event_type"] != "player_possession":
+                    continue
+                start_type = row["start_type"]
+                if start_type not in {"corner_reception", "corner_interception"}:
+                    continue
+                possessor = "home" if row["team_id"] == home_id else "away"
+                attacking = possessor if start_type == "corner_reception" else (
+                    "away" if possessor == "home" else "home"
+                )
+                contact = int(row["frame_start"])
+                end = int(row["frame_end"] or contact)
+                corners.append((contact, max(contact, end), attacking))
+        return corners
 
     def extract(self, frame_id: int) -> dict:
         position = self._nearest(frame_id)
@@ -220,6 +266,7 @@ class Game:
             "clock": match_clock(raw.get("timestamp")),
             "nextFrameId": self.ids[position + 1] if position + 1 < len(self.ids) else None,
             "prevFrameId": self.ids[position - 1] if position else None,
+            "attackingSide": self.attacking_side(resolved),
             "frame": {
                 "pitch_length": self.pitch_length,
                 "pitch_width": self.pitch_width,

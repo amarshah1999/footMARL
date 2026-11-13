@@ -1,3 +1,4 @@
+import type { MouseEvent, PointerEvent } from 'react'
 import type { ProjectFn } from '@withqwerty/campos-stadia'
 import { metresToCampos } from './coords'
 import type { Ball, Player, Side } from './types'
@@ -10,6 +11,13 @@ const TEAM_COLOURS: Record<Side, string> = {
 const VELOCITY_SECONDS = 1
 const DEFAULT_PLAYER_RADIUS = 1.15
 const BALL_RADIUS = 0.7
+const BALL_HIT_RADIUS = 2.2
+
+export const BALL_DRAG_ID = 'ball'
+
+export function playerDragId(side: Side, id: string) {
+  return `${side}:${id}`
+}
 
 function velocityEnd(
   player: Player,
@@ -30,6 +38,10 @@ export function trackingMarks({
   pitch,
   project,
   playerRadius = DEFAULT_PLAYER_RADIUS,
+  draggingId = null,
+  onPointerDown,
+  onPointerMove,
+  onPointerUp,
 }: {
   home: Player[]
   away: Player[]
@@ -37,22 +49,46 @@ export function trackingMarks({
   pitch: { length: number; width: number }
   project: ProjectFn
   playerRadius?: number
+  draggingId?: string | null
+  onPointerDown?: (markId: string, event: PointerEvent<SVGGElement> | MouseEvent<SVGGElement>) => void
+  onPointerMove?: (event: PointerEvent<SVGGElement>) => void
+  onPointerUp?: (event: PointerEvent<SVGGElement>) => void
 }) {
   const scale = playerRadius / DEFAULT_PLAYER_RADIUS
   const fontSize = 1.35 * scale
   const strokeWidth = 0.28 * scale
+  const hitRadius = Math.max(playerRadius * 1.8, 2.2)
   const players = [
     ...home.map((player) => ({ player, side: 'home' as const })),
     ...away.map((player) => ({ player, side: 'away' as const })),
   ]
-  const marks = players.map(({ player, side }) => {
+  const ordered = draggingId
+    ? [
+        ...players.filter(({ player, side }) => playerDragId(side, player.id) !== draggingId),
+        ...players.filter(({ player, side }) => playerDragId(side, player.id) === draggingId),
+      ]
+    : players
+  const marks = ordered.map(({ player, side }) => {
+    const markId = playerDragId(side, player.id)
     const campos = metresToCampos(player.x, player.y, pitch)
     const point = project(campos.x, campos.y)
     const end = velocityEnd(player, campos, pitch)
     const endPoint = end ? project(end.x, end.y) : null
     const colour = TEAM_COLOURS[side]
+    const dragging = markId === draggingId
     return (
-      <g key={`${side}-${player.id}`} className="player-mark">
+      <g
+        key={markId}
+        className={dragging ? 'player-mark is-dragging' : 'player-mark'}
+        role="button"
+        aria-label={`${side} ${player.id}`}
+        onPointerDown={onPointerDown ? (event) => onPointerDown(markId, event) : undefined}
+        onMouseDown={onPointerDown ? (event) => onPointerDown(markId, event) : undefined}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerUp}
+      >
+        <circle cx={point.x} cy={point.y} r={hitRadius} fill="transparent" />
         {endPoint ? (
           <line
             x1={point.x}
@@ -62,6 +98,7 @@ export function trackingMarks({
             stroke={colour}
             strokeWidth={0.35 * scale}
             strokeLinecap="round"
+            pointerEvents="none"
           />
         ) : null}
         <circle
@@ -71,6 +108,7 @@ export function trackingMarks({
           fill={colour}
           stroke="#101410"
           strokeWidth={strokeWidth}
+          pointerEvents="none"
         />
         <text
           x={point.x}
@@ -81,6 +119,7 @@ export function trackingMarks({
           fontSize={fontSize}
           fontWeight={700}
           fontFamily="system-ui, sans-serif"
+          pointerEvents="none"
         >
           {player.id}
         </text>
@@ -91,9 +130,20 @@ export function trackingMarks({
   if (!ball) return marks
   const ballCampos = metresToCampos(ball.x, ball.y, pitch)
   const ballPoint = project(ballCampos.x, ballCampos.y)
-  return [
-    ...marks,
-    <g key="ball" className="ball-mark">
+  const draggingBall = draggingId === BALL_DRAG_ID
+  const ballMark = (
+    <g
+      key="ball"
+      className={draggingBall ? 'ball-mark is-dragging' : 'ball-mark'}
+      role="button"
+      aria-label="Ball"
+      onPointerDown={onPointerDown ? (event) => onPointerDown(BALL_DRAG_ID, event) : undefined}
+      onMouseDown={onPointerDown ? (event) => onPointerDown(BALL_DRAG_ID, event) : undefined}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerUp}
+    >
+      <circle cx={ballPoint.x} cy={ballPoint.y} r={BALL_HIT_RADIUS} fill="transparent" />
       <circle
         cx={ballPoint.x}
         cy={ballPoint.y}
@@ -101,7 +151,14 @@ export function trackingMarks({
         fill="#f8faf8"
         stroke="#101410"
         strokeWidth={0.25}
+        pointerEvents="none"
       />
-    </g>,
-  ]
+    </g>
+  )
+
+  if (draggingId && draggingId !== BALL_DRAG_ID && marks.length > 0) {
+    const dragMark = marks[marks.length - 1]
+    return [...marks.slice(0, -1), ballMark, dragMark]
+  }
+  return [...marks, ballMark]
 }

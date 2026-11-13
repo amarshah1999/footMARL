@@ -49,6 +49,7 @@ export type ExtractedFrame = {
   clock: string | null
   nextFrameId: number | null
   prevFrameId: number | null
+  attackingSide: Side | null
   frame: SimFrame
 }
 

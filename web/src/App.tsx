@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react'
 import { Pitch, computeViewBox, createPitchProjection } from '@withqwerty/campos-stadia'
-import { getFrame, getGame, getRun, listAgents, listGames, startRun } from './api'
-import { trackingMarks } from './TrackingMarks'
+import { getFrame, getGame, getRun, listAgents, listGames, scoreFrame, startRun } from './api'
+import type { XfcsPlayer } from './api'
+import { clientToSvg, svgToMetres } from './coords'
+import { BALL_DRAG_ID, trackingMarks } from './TrackingMarks'
 import type { ExtractedFrame, GameCatalogItem, GameDetail, Side, SimFrame, Step } from './types'
 import './App.css'
 
@@ -22,6 +24,30 @@ function aborted(caught: unknown, signal: AbortSignal) {
   return signal.aborted || (caught instanceof DOMException && caught.name === 'AbortError')
 }
 
+function iterationCount(raw: string) {
+  const trimmed = raw.trim()
+  if (!/^\d+$/.test(trimmed)) return null
+  const parsed = Number(trimmed)
+  if (parsed < 1 || parsed > 200) return null
+  return parsed
+}
+
+function placeMark(frame: SimFrame, markId: string, x: number, y: number): SimFrame {
+  const point = { x: Math.round(x * 100) / 100, y: Math.round(y * 100) / 100 }
+  if (markId === BALL_DRAG_ID) {
+    if (!frame.ball) return frame
+    return { ...frame, ball: { ...frame.ball, ...point } }
+  }
+  const split = markId.indexOf(':')
+  const side = markId.slice(0, split)
+  const id = markId.slice(split + 1)
+  if (side !== 'home' && side !== 'away') return frame
+  return {
+    ...frame,
+    [side]: frame[side].map((player) => (player.id === id ? { ...player, ...point } : player)),
+  }
+}
+
 function App() {
   const [games, setGames] = useState<GameCatalogItem[]>([])
   const [gameId, setGameId] = useState<string | null>(null)
@@ -33,6 +59,8 @@ function App() {
   const [homeAgent, setHomeAgent] = useState('nudge_home')
   const [awayAgent, setAwayAgent] = useState('nudge_away')
   const [iterations, setIterations] = useState(8)
+  const [iterationsText, setIterationsText] = useState('8')
+  const [draggingId, setDraggingId] = useState<string | null>(null)
   const [steps, setSteps] = useState<Step[] | null>(null)
   const [stepIndex, setStepIndex] = useState(0)
   const [source, setSource] = useState<PitchSource>('tracking')
@@ -41,9 +69,20 @@ function App() {
   const [loadingFrame, setLoadingFrame] = useState(false)
   const [running, setRunning] = useState(false)
   const [playerRadius, setPlayerRadius] = useState(1.15)
+  const [xfcs, setXfcs] = useState<number | null>(null)
+  const [xfcsPlayers, setXfcsPlayers] = useState<XfcsPlayer[] | null>(null)
+  const [attackingSide, setAttackingSide] = useState<Side | null>(null)
+  const [baseline, setBaseline] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
   const frameFocused = useRef(false)
+  const draggingIdRef = useRef<string | null>(null)
+  const stopDragRef = useRef<(() => void) | null>(null)
   const extractedRef = useRef(extracted)
+  const sceneRef = useRef({
+    source: 'tracking' as PitchSource,
+    stepIndex: 0,
+    pitch: { length: 105, width: 68 },
+  })
   extractedRef.current = extracted
 
   useEffect(() => {
@@ -107,6 +146,7 @@ function App() {
       getFrame(gameId, frameId, controller.signal)
         .then((next) => {
           setExtracted(next)
+          setAttackingSide(next.attackingSide)
           if (next.frameId !== frameId) {
             setFrameId(next.frameId)
             if (!frameFocused.current) setFrameText(String(next.frameId))
@@ -161,6 +201,7 @@ function App() {
           }
           if (controller.signal.aborted) return
           setExtracted(next)
+          setAttackingSide(next.attackingSide)
           setFrameId(next.frameId)
           setFrameText(String(next.frameId))
           cursor = next
@@ -196,6 +237,87 @@ function App() {
     setSource('tracking')
     setFrameId(nextFrameId)
   }, [])
+
+  const commitIterations = useCallback(
+    (raw: string) => {
+      const next = iterationCount(raw)
+      if (next != null) {
+        setIterations(next)
+        setIterationsText(String(next))
+        return
+      }
+      const parsed = Number(raw.trim())
+      if (Number.isFinite(parsed)) {
+        const clamped = Math.min(200, Math.max(1, Math.round(parsed)))
+        setIterations(clamped)
+        setIterationsText(String(clamped))
+        return
+      }
+      setIterationsText(String(iterations))
+    },
+    [iterations],
+  )
+
+  const moveMark = useCallback((markId: string, clientX: number, clientY: number, svg: SVGSVGElement) => {
+    const svgPoint = clientToSvg(svg, clientX, clientY)
+    if (!svgPoint) return
+    const metres = svgToMetres(svgPoint.x, svgPoint.y, sceneRef.current.pitch)
+    const edit = (frame: SimFrame) => placeMark(frame, markId, metres.x, metres.y)
+    if (sceneRef.current.source === 'sequence') {
+      const index = sceneRef.current.stepIndex
+      setSteps((current) =>
+        current
+          ? current.map((step, stepNumber) =>
+              stepNumber === index ? { ...step, frame: edit(step.frame) } : step,
+            )
+          : current,
+      )
+      return
+    }
+    setExtracted((current) => (current ? { ...current, frame: edit(current.frame) } : current))
+  }, [])
+
+  const onPointerDown = useCallback(
+    (markId: string, event: PointerEvent<SVGGElement> | MouseEvent<SVGGElement>) => {
+      event.preventDefault()
+      setPlayingFrame(false)
+      setPlayingSequence(false)
+      stopDragRef.current?.()
+      draggingIdRef.current = markId
+      setDraggingId(markId)
+      if ('pointerId' in event) {
+        try {
+          event.currentTarget.setPointerCapture(event.pointerId)
+        } catch {
+          // Capture needs an active pointer. Window listeners still follow the cursor.
+        }
+      }
+      const svg = event.currentTarget.ownerSVGElement
+      const follow = (next: globalThis.PointerEvent | globalThis.MouseEvent) => {
+        const active = draggingIdRef.current
+        if (!active || !svg) return
+        moveMark(active, next.clientX, next.clientY, svg)
+      }
+      const finish = () => {
+        draggingIdRef.current = null
+        setDraggingId(null)
+        window.removeEventListener('pointermove', follow)
+        window.removeEventListener('pointerup', finish)
+        window.removeEventListener('pointercancel', finish)
+        window.removeEventListener('mousemove', follow)
+        window.removeEventListener('mouseup', finish)
+        stopDragRef.current = null
+      }
+      stopDragRef.current = finish
+      window.addEventListener('pointermove', follow)
+      window.addEventListener('pointerup', finish)
+      window.addEventListener('pointercancel', finish)
+      window.addEventListener('mousemove', follow)
+      window.addEventListener('mouseup', finish)
+      if (svg) moveMark(markId, event.clientX, event.clientY, svg)
+    },
+    [moveMark],
+  )
 
   const commitFrameText = useCallback(
     (raw: string) => {
@@ -240,6 +362,28 @@ function App() {
       .finally(() => setRunning(false))
   }, [awayAgent, extracted, homeAgent, iterations])
 
+  useEffect(() => {
+    const frame = source === 'sequence' ? steps?.[stepIndex]?.frame : extracted?.frame
+    if (!frame?.ball) {
+      setXfcs(null)
+      setXfcsPlayers(null)
+      return
+    }
+    const controller = new AbortController()
+    const markBaseline = source === 'sequence' && stepIndex === 0
+    scoreFrame({ ...frame, ball: frame.ball }, attackingSide, controller.signal)
+      .then((body) => {
+        setXfcs(body.xfcs)
+        setXfcsPlayers(body.players)
+        if (markBaseline) setBaseline(body.xfcs)
+      })
+      .catch((caught: unknown) => {
+        if (aborted(caught, controller.signal)) return
+        setError(caught instanceof Error ? caught.message : 'Could not score this frame.')
+      })
+    return () => controller.abort()
+  }, [attackingSide, extracted, source, stepIndex, steps])
+
   const trackingFrame = extracted?.frame ?? null
   const sequenceFrame = steps?.[stepIndex]?.frame ?? null
   const shown: SimFrame | null = source === 'sequence' ? sequenceFrame : trackingFrame
@@ -256,6 +400,16 @@ function App() {
           ? `Frame ${extracted.frameId}${extracted.clock ? ` · ${extracted.clock}` : ''}`
           : 'Pitch'
   const atLastFrame = extracted?.nextFrameId == null
+  const attackerContact =
+    xfcsPlayers?.reduce((sum, player) => sum + (player.attack ? player.contact : 0), 0) ?? null
+  const defenderContact =
+    xfcsPlayers?.reduce((sum, player) => sum + (player.attack ? 0 : player.contact), 0) ?? null
+  const weightedShot =
+    attackerContact != null && xfcs != null && attackerContact > 1e-6 ? xfcs / attackerContact : null
+  const rankedPlayers = xfcsPlayers
+    ? [...xfcsPlayers].sort((a, b) => Number(b.attack) - Number(a.attack) || b.contact - a.contact)
+    : null
+  sceneRef.current = { source, stepIndex, pitch }
 
   return (
     <main className="page">
@@ -379,16 +533,28 @@ function App() {
             <span>Iterations</span>
             <input
               type="number"
+              inputMode="numeric"
               min={1}
               max={200}
-              value={iterations}
+              value={iterationsText}
               onChange={(event) => {
-                const next = Number(event.target.value)
-                if (Number.isFinite(next)) setIterations(Math.min(200, Math.max(1, Math.round(next))))
+                const raw = event.target.value
+                setIterationsText(raw)
+                const next = iterationCount(raw)
+                if (next != null) setIterations(next)
+              }}
+              onBlur={(event) => commitIterations(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') event.currentTarget.blur()
               }}
             />
           </label>
-          <button type="button" className="run" disabled={running || !extracted?.frame.ball} onClick={onRun}>
+          <button
+            type="button"
+            className="run"
+            disabled={running || !extracted?.frame.ball || iterationCount(iterationsText) == null}
+            onClick={onRun}
+          >
             {running ? 'Running' : 'Run from this frame'}
           </button>
         </section>
@@ -432,6 +598,38 @@ function App() {
           </section>
         ) : null}
 
+        {rankedPlayers ? (
+          <section className="panel-section" aria-label="xFCS components">
+            <div className="section-head">
+              <h2>Components</h2>
+            </div>
+            <p className="hint">xFCS sums contact × shot over attackers.</p>
+            <div className="component-scroll">
+              <table className="components">
+                <thead>
+                  <tr>
+                    <th>Player</th>
+                    <th>Contact</th>
+                    <th>Shot | contact</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rankedPlayers.map((player) => (
+                    <tr key={`${player.side}-${player.id}`} className={player.attack ? 'is-attack' : undefined}>
+                      <td>
+                        <span className={`swatch ${player.side}`} />
+                        {player.id}
+                      </td>
+                      <td>{player.contact.toFixed(3)}</td>
+                      <td>{player.shot == null ? '—' : player.shot.toFixed(3)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        ) : null}
+
         {error ? <p className="status error">{error}</p> : null}
       </aside>
 
@@ -448,6 +646,22 @@ function App() {
             </p>
           </div>
           <div className="chrome-right">
+            <div className="glass-chip xfcs-chip" aria-live="polite">
+              <span>xFCS</span>
+              <strong>{xfcs == null ? '—' : xfcs.toFixed(3)}</strong>
+              <em className="part">
+                {attackerContact == null ? '—' : attackerContact.toFixed(3)} attacker contact
+                {defenderContact == null ? '' : ` · ${defenderContact.toFixed(3)} defenders`}
+              </em>
+              <em className="part">
+                {weightedShot == null ? '—' : weightedShot.toFixed(3)} shot | contact
+              </em>
+              {source === 'sequence' && baseline != null && xfcs != null ? (
+                <em className={xfcs - baseline < 0 ? 'down' : undefined}>
+                  {(xfcs - baseline >= 0 ? '+' : '') + (xfcs - baseline).toFixed(3)} from start
+                </em>
+              ) : null}
+            </div>
             <label className="player-size glass-chip">
               <span id="player-size-label">Size</span>
               <input
@@ -484,7 +698,11 @@ function App() {
             >
               {() => null}
             </Pitch>
-            <svg className="tracking-overlay" viewBox={viewBoxValue} preserveAspectRatio="xMidYMid meet">
+            <svg
+              className={draggingId ? 'tracking-overlay is-dragging' : 'tracking-overlay'}
+              viewBox={viewBoxValue}
+              preserveAspectRatio="xMidYMid meet"
+            >
               {shown
                 ? trackingMarks({
                     home: shown.home,
@@ -493,6 +711,8 @@ function App() {
                     pitch,
                     project,
                     playerRadius,
+                    draggingId,
+                    onPointerDown,
                   })
                 : null}
             </svg>

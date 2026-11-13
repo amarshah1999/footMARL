@@ -24,7 +24,7 @@ from uuid import uuid4
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-from extract import Game, open_library
+from extract import DEMO_GAME_ID, Game, open_library
 
 Side = Literal["home", "away"]
 
@@ -106,6 +106,17 @@ register(PlaceholderAgent("nudge_home", dx=1.0, dy=0.0))
 register(PlaceholderAgent("nudge_away", dx=-1.0, dy=0.0))
 
 
+def _register_annealers() -> None:
+    from agents import build_annealer
+
+    AnnealAgent = build_annealer(Agent)
+    register(AnnealAgent("anneal_attack", minimize=False))
+    register(AnnealAgent("anneal_defend", minimize=True))
+
+
+_register_annealers()
+
+
 def apply_team(frame: Frame, side: Side, updated: list[Player]) -> Frame:
     """Keep the other team and the ball. Unknown ids are ignored."""
     nxt = copy.deepcopy(frame)
@@ -158,6 +169,7 @@ class FrameIn(BaseModel):
     ball: BallIn
     pitch_length: float = 105.0
     pitch_width: float = 68.0
+    attacking: Literal["home", "away"] | None = None
 
     def to_frame(self) -> Frame:
         return Frame(
@@ -202,7 +214,7 @@ def list_games() -> list[dict]:
             "label": game.label,
             "defaultFrameId": game.default_frame_id,
         }
-        for game in games().values()
+        for game in sorted(games().values(), key=lambda game: (game.id != DEMO_GAME_ID, game.id))
     ]
 
 
@@ -219,6 +231,23 @@ def game_frame(game_id: str, frame_id: int) -> dict:
 @app.get("/agents")
 def agents() -> dict[str, list[str]]:
     return {"agents": sorted(AGENTS)}
+
+
+@app.post("/xfcs")
+def expected_first_contact_shot(body: FrameIn) -> dict:
+    try:
+        from xfcs import score
+    except ImportError as exc:
+        raise HTTPException(503, "xFCS needs PyTorch in this environment.") from exc
+    try:
+        payload = body.model_dump()
+        attacking = payload.pop("attacking")
+        value = score(payload, attacking)
+    except FileNotFoundError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return value
 
 
 @app.post("/run")

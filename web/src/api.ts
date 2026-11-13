@@ -1,4 +1,4 @@
-import type { ExtractedFrame, GameCatalogItem, GameDetail, Step } from './types'
+import type { Ball, ExtractedFrame, GameCatalogItem, GameDetail, SimFrame, Step } from './types'
 
 async function fetchJson<T>(url: string, signal?: AbortSignal, init?: RequestInit): Promise<T> {
   const response = await fetch(url, { ...init, signal })
@@ -50,4 +50,29 @@ export function startRun(
 
 export function getRun(runId: string, signal?: AbortSignal) {
   return fetchJson<{ id: string; steps: Step[] }>(`/api/runs/${runId}`, signal)
+}
+
+export type XfcsPlayer = {
+  side: 'home' | 'away'
+  id: string
+  attack: boolean
+  contact: number
+  shot: number | null
+}
+
+export type XfcsScore = {
+  xfcs: number
+  players: XfcsPlayer[]
+}
+
+export function scoreFrame(
+  frame: SimFrame & { ball: Ball },
+  attacking: 'home' | 'away' | null,
+  signal?: AbortSignal,
+) {
+  return fetchJson<XfcsScore>('/api/xfcs', signal, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...frame, attacking }),
+  })
 }

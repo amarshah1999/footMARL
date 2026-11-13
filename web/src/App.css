@@ -220,6 +220,88 @@
   color: #9aab9a;
 }
 
+.xfcs-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 108px;
+}
+
+.xfcs-chip span {
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #8aa08a;
+}
+
+.xfcs-chip strong {
+  font-size: 22px;
+  font-weight: 650;
+  letter-spacing: -0.04em;
+  font-variant-numeric: tabular-nums;
+}
+
+.xfcs-chip em {
+  font-style: normal;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: #f6c945;
+}
+
+.xfcs-chip em.part {
+  color: #c5d6c5;
+}
+
+.xfcs-chip em.down {
+  color: #ff8b8b;
+}
+
+.component-scroll {
+  max-height: 280px;
+  overflow: auto;
+}
+
+.components {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.components th {
+  position: sticky;
+  top: 0;
+  padding: 0 4px 6px 0;
+  background: #141c17;
+  color: #8aa08a;
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-align: right;
+  text-transform: uppercase;
+}
+
+.components th:first-child,
+.components td:first-child {
+  text-align: left;
+}
+
+.components td {
+  padding: 3px 4px 3px 0;
+  text-align: right;
+  color: #d5e2d5;
+}
+
+.components tr.is-attack td {
+  color: #f3f7f3;
+}
+
+.components .swatch {
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+}
+
 .legend {
   display: flex;
   gap: 14px;
@@ -278,4 +360,21 @@
   height: 100%;
   overflow: visible;
   pointer-events: none;
+  touch-action: none;
+}
+
+.tracking-overlay.is-dragging {
+  pointer-events: auto;
+  cursor: grabbing;
+}
+
+.player-mark,
+.ball-mark {
+  pointer-events: auto;
+  cursor: grab;
+}
+
+.player-mark.is-dragging,
+.ball-mark.is-dragging {
+  cursor: grabbing;
 }
