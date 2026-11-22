@@ -334,17 +334,27 @@
 }
 
 .pitch-stage {
+  position: relative;
   min-height: 0;
   min-width: 0;
   container-type: size;
-  display: grid;
-  place-items: center;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.pitch-stage.is-panning {
+  cursor: grabbing;
 }
 
 .pitch-frame {
-  position: relative;
+  position: absolute;
+  left: 50%;
+  top: 50%;
   width: min(100cqw, calc(100cqh * 105 / 68));
   aspect-ratio: 105 / 68;
+  transform-origin: center center;
 }
 
 .pitch-frame > :not(.tracking-overlay) {
@@ -377,4 +387,209 @@
 .player-mark.is-dragging,
 .ball-mark.is-dragging {
   cursor: grabbing;
+}
+
+.dashboard-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(6, 10, 8, 0.72);
+}
+
+.dashboard-frame {
+  width: min(920px, 100%);
+  max-height: min(720px, 100%);
+  overflow: auto;
+  padding: 18px 18px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 16px;
+  background: #121a16;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.45);
+}
+
+.dashboard-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.dashboard-head h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.dashboard-legend {
+  display: flex;
+  gap: 16px;
+  margin: 10px 0 4px;
+  font-size: 12px;
+  color: #c5d4c5;
+}
+
+.dashboard-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chart-key {
+  width: 10px;
+  height: 10px;
+  background: #f6c945;
+}
+
+.chart-key.start {
+  background: transparent;
+  border: 2px solid #d5e0d5;
+  border-radius: 50%;
+  box-sizing: border-box;
+}
+
+.chart-key.attack {
+  border-radius: 50%;
+}
+
+.chart-key.defend {
+  background: #7eb6ff;
+}
+
+.objective-chart {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.chart-axis,
+.chart-tick {
+  fill: #9aab9a;
+  font-size: 11px;
+}
+
+.chart-grid {
+  stroke: rgba(255, 255, 255, 0.08);
+}
+
+.experiment-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  grid-template-columns: minmax(300px, 400px) minmax(0, 1fr);
+  background:
+    radial-gradient(900px 500px at 10% 110%, rgba(46, 120, 72, 0.22), transparent 50%),
+    #0c120f;
+  color: #e8efe8;
+}
+
+.experiment-plan,
+.experiment-results {
+  min-height: 0;
+  overflow: auto;
+  padding: 18px;
+}
+
+.experiment-plan {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(12, 18, 15, 0.72);
+}
+
+.experiment-plan h2,
+.experiment-results h3 {
+  margin: 0;
+}
+
+.experiment-results h3 {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.setup-column {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.setup-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.turn-add {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.turn-add input {
+  width: 92px;
+}
+
+.experiment-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 14px;
+  padding: 12px;
+  border: 1px solid rgba(246, 201, 69, 0.28);
+  border-radius: 12px;
+  background: rgba(246, 201, 69, 0.06);
+}
+
+.experiment-summary p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.experiment-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 12px;
+}
+
+.experiment-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 14px;
+  background: #121a16;
+}
+
+.experiment-card.is-best-attack {
+  border-color: rgba(246, 201, 69, 0.75);
+}
+
+.experiment-card.is-best-defence {
+  border-color: rgba(126, 182, 255, 0.85);
+}
+
+.experiment-card.is-best-both {
+  border-color: #f6c945;
+  box-shadow: inset 0 0 0 1px #7eb6ff;
+}
+
+@media (max-width: 900px) {
+  .experiment-screen {
+    grid-template-columns: 1fr;
+  }
+
+  .experiment-plan {
+    border-right: 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  }
 }

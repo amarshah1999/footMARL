@@ -1,4 +1,5 @@
-import type { Ball, ExtractedFrame, GameCatalogItem, GameDetail, SimFrame, Step } from './types'
+import type { AlgoPayload } from './plan'
+import type { Ball, ExtractedFrame, GameCatalogItem, GameDetail, Side, SimFrame, Step } from './types'
 
 async function fetchJson<T>(url: string, signal?: AbortSignal, init?: RequestInit): Promise<T> {
   const response = await fetch(url, { ...init, signal })
@@ -37,7 +38,7 @@ export function startRun(
     home_agent: string
     away_agent: string
     iterations: number
-    frame: NonNullable<ExtractedFrame['frame']>
+    frame: NonNullable<ExtractedFrame['frame']> & { attacking?: Side | null }
   },
   signal?: AbortSignal,
 ) {
@@ -48,21 +49,50 @@ export function startRun(
   })
 }
 
+export function startPlan(
+  body: {
+    frame: NonNullable<ExtractedFrame['frame']> & { attacking?: Side | null }
+    experiments: {
+      attack: AlgoPayload
+      defence: AlgoPayload
+      iterations: number
+    }[]
+  },
+  signal?: AbortSignal,
+) {
+  return fetchJson<{ experiments: PlanExperiment[] }>('/api/plan', signal, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
+export type PlanExperiment = {
+  index: number
+  attack: AlgoPayload
+  defence: AlgoPayload
+  iterations: number
+  xt: number[]
+  final_xt: number
+  steps: Step[]
+}
+
 export function getRun(runId: string, signal?: AbortSignal) {
   return fetchJson<{ id: string; steps: Step[] }>(`/api/runs/${runId}`, signal)
 }
 
-export type XfcsPlayer = {
+export type XtPlayer = {
   side: 'home' | 'away'
   id: string
   attack: boolean
-  contact: number
-  shot: number | null
+  xt: number
+  open: number
+  value: number
 }
 
-export type XfcsScore = {
-  xfcs: number
-  players: XfcsPlayer[]
+export type XtScore = {
+  xt: number
+  players: XtPlayer[]
 }
 
 export function scoreFrame(
@@ -70,7 +100,7 @@ export function scoreFrame(
   attacking: 'home' | 'away' | null,
   signal?: AbortSignal,
 ) {
-  return fetchJson<XfcsScore>('/api/xfcs', signal, {
+  return fetchJson<XtScore>('/api/xt', signal, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...frame, attacking }),

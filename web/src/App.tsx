@@ -1,35 +1,33 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react'
 import { Pitch, computeViewBox, createPitchProjection } from '@withqwerty/campos-stadia'
-import { getFrame, getGame, getRun, listAgents, listGames, scoreFrame, startRun } from './api'
-import type { XfcsPlayer } from './api'
+import { getFrame, getGame, listGames, scoreFrame, startPlan } from './api'
+import type { PlanExperiment, XtPlayer } from './api'
+import { ExperimentScreen } from './ExperimentScreen'
+import { alongIteration, ObjectiveChart, type SequencePoint } from './ObjectiveChart'
+import { configKey, defaultPlan, experimentCount, plannedTurns, rankSide, toAlgo, type Plan } from './plan'
 import { clientToSvg, svgToMetres } from './coords'
 import { BALL_DRAG_ID, trackingMarks } from './TrackingMarks'
-import type { ExtractedFrame, GameCatalogItem, GameDetail, Side, SimFrame, Step } from './types'
+import type { Ball, ExtractedFrame, GameCatalogItem, GameDetail, Side, SimFrame, Step } from './types'
 import './App.css'
 
 const attackingDirection = 'right' as const
 const project = createPitchProjection('full', attackingDirection)
 const viewBox = computeViewBox('full', attackingDirection)
 const viewBoxValue = `${viewBox.minX} ${viewBox.minY} ${viewBox.width} ${viewBox.height}`
+const fittedView = { panX: 0, panY: 0, zoom: 1 }
+const minZoom = 0.6
+const maxZoom = 12
 
 type PitchSource = 'tracking' | 'sequence'
 
-function actorLabel(actor: Side | null) {
-  if (actor === 'home') return 'home'
-  if (actor === 'away') return 'away'
-  return 'start'
+function actorLabel(actor: Side | null, attacking: Side | null) {
+  if (actor == null) return 'start'
+  if (attacking == null) return actor
+  return actor === attacking ? 'attack' : 'defence'
 }
 
 function aborted(caught: unknown, signal: AbortSignal) {
   return signal.aborted || (caught instanceof DOMException && caught.name === 'AbortError')
-}
-
-function iterationCount(raw: string) {
-  const trimmed = raw.trim()
-  if (!/^\d+$/.test(trimmed)) return null
-  const parsed = Number(trimmed)
-  if (parsed < 1 || parsed > 200) return null
-  return parsed
 }
 
 function placeMark(frame: SimFrame, markId: string, x: number, y: number): SimFrame {
@@ -55,26 +53,31 @@ function App() {
   const [frameId, setFrameId] = useState<number | null>(null)
   const [frameText, setFrameText] = useState('')
   const [extracted, setExtracted] = useState<ExtractedFrame | null>(null)
-  const [agents, setAgents] = useState<string[]>([])
-  const [homeAgent, setHomeAgent] = useState('nudge_home')
-  const [awayAgent, setAwayAgent] = useState('nudge_away')
-  const [iterations, setIterations] = useState(8)
-  const [iterationsText, setIterationsText] = useState('8')
+  const [plan, setPlan] = useState<Plan>(defaultPlan)
+  const [planOpen, setPlanOpen] = useState(false)
+  const [planResults, setPlanResults] = useState<PlanExperiment[] | null>(null)
+  const [planRunning, setPlanRunning] = useState(false)
+  const [planError, setPlanError] = useState<string | null>(null)
   const [draggingId, setDraggingId] = useState<string | null>(null)
   const [steps, setSteps] = useState<Step[] | null>(null)
+  const [sequenceXt, setSequenceXt] = useState<SequencePoint[] | null>(null)
+  const [dashboardOpen, setDashboardOpen] = useState(false)
   const [stepIndex, setStepIndex] = useState(0)
   const [source, setSource] = useState<PitchSource>('tracking')
   const [playingFrame, setPlayingFrame] = useState(false)
   const [playingSequence, setPlayingSequence] = useState(false)
   const [loadingFrame, setLoadingFrame] = useState(false)
-  const [running, setRunning] = useState(false)
   const [playerRadius, setPlayerRadius] = useState(1.15)
-  const [xfcs, setXfcs] = useState<number | null>(null)
-  const [xfcsPlayers, setXfcsPlayers] = useState<XfcsPlayer[] | null>(null)
+  const [xt, setXt] = useState<number | null>(null)
+  const [xtPlayers, setXtPlayers] = useState<XtPlayer[] | null>(null)
   const [attackingSide, setAttackingSide] = useState<Side | null>(null)
   const [baseline, setBaseline] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
   const frameFocused = useRef(false)
+  const stageRef = useRef<HTMLDivElement>(null)
+  const viewRef = useRef(fittedView)
+  const [pitchView, setPitchView] = useState(fittedView)
+  const [panning, setPanning] = useState(false)
   const draggingIdRef = useRef<string | null>(null)
   const stopDragRef = useRef<(() => void) | null>(null)
   const extractedRef = useRef(extracted)
@@ -86,35 +89,34 @@ function App() {
   extractedRef.current = extracted
 
   useEffect(() => {
-    const controller = new AbortController()
-    listGames(controller.signal)
-      .then((catalog) => {
-        setGames(catalog)
-        if (!catalog[0]) {
-          setError('No games are in data/games.')
+    let cancelled = false
+    const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms))
+    const load = async () => {
+      for (let attempt = 0; attempt < 30 && !cancelled; attempt += 1) {
+        try {
+          const catalog = await listGames()
+          if (cancelled) return
+          setGames(catalog)
+          setError(null)
+          if (!catalog[0]) {
+            setError('No games are in data/games.')
+            return
+          }
+          setGameId((current) => current ?? catalog[0].id)
           return
+        } catch (caught) {
+          if (cancelled) return
+          if (attempt === 29) {
+            setError(caught instanceof Error ? caught.message : 'Could not load games.')
+          }
+          await wait(1000)
         }
-        setGameId(catalog[0].id)
-      })
-      .catch((caught: unknown) => {
-        if (controller.signal.aborted) return
-        setError(caught instanceof Error ? caught.message : 'Could not load games.')
-      })
-    listAgents(controller.signal)
-      .then((body) => {
-        setAgents(body.agents)
-        if (body.agents.includes('nudge_home')) setHomeAgent('nudge_home')
-        if (body.agents.includes('nudge_away')) setAwayAgent('nudge_away')
-      })
-      .catch((caught: unknown) => {
-        if (controller.signal.aborted) return
-        setError(
-          caught instanceof Error
-            ? caught.message
-            : 'Could not load agents. Is the API running on port 8000?',
-        )
-      })
-    return () => controller.abort()
+      }
+    }
+    void load()
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   useEffect(() => {
@@ -238,24 +240,62 @@ function App() {
     setFrameId(nextFrameId)
   }, [])
 
-  const commitIterations = useCallback(
-    (raw: string) => {
-      const next = iterationCount(raw)
-      if (next != null) {
-        setIterations(next)
-        setIterationsText(String(next))
-        return
+  const commitView = useCallback((next: typeof fittedView) => {
+    viewRef.current = next
+    setPitchView(next)
+  }, [])
+
+  useEffect(() => {
+    const stage = stageRef.current
+    if (!stage) return
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault()
+      const rect = stage.getBoundingClientRect()
+      const cx = event.clientX - rect.left - rect.width / 2
+      const cy = event.clientY - rect.top - rect.height / 2
+      const current = viewRef.current
+      let delta = event.deltaY
+      if (event.deltaMode === 1) delta *= 16
+      if (event.deltaMode === 2) delta *= rect.height
+      const zoom = Math.min(maxZoom, Math.max(minZoom, current.zoom * Math.exp(-delta * 0.0016)))
+      const ratio = zoom / current.zoom
+      commitView({
+        zoom,
+        panX: cx - (cx - current.panX) * ratio,
+        panY: cy - (cy - current.panY) * ratio,
+      })
+    }
+    stage.addEventListener('wheel', onWheel, { passive: false })
+    return () => stage.removeEventListener('wheel', onWheel)
+  }, [commitView])
+
+  const onStagePointerDown = useCallback(
+    (event: PointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0) return
+      const target = event.target
+      if (target instanceof Element && target.closest('.player-mark, .ball-mark')) return
+      const origin = viewRef.current
+      const startX = event.clientX
+      const startY = event.clientY
+      setPanning(true)
+      const move = (next: globalThis.PointerEvent) => {
+        commitView({
+          zoom: origin.zoom,
+          panX: origin.panX + next.clientX - startX,
+          panY: origin.panY + next.clientY - startY,
+        })
       }
-      const parsed = Number(raw.trim())
-      if (Number.isFinite(parsed)) {
-        const clamped = Math.min(200, Math.max(1, Math.round(parsed)))
-        setIterations(clamped)
-        setIterationsText(String(clamped))
-        return
+      const finish = () => {
+        setPanning(false)
+        window.removeEventListener('pointermove', move)
+        window.removeEventListener('pointerup', finish)
+        window.removeEventListener('pointercancel', finish)
       }
-      setIterationsText(String(iterations))
+      window.addEventListener('pointermove', move)
+      window.addEventListener('pointerup', finish)
+      window.addEventListener('pointercancel', finish)
     },
-    [iterations],
+    [commitView],
   )
 
   const moveMark = useCallback((markId: string, clientX: number, clientY: number, svg: SVGSVGElement) => {
@@ -334,48 +374,73 @@ function App() {
     [frameId, game, showTracking],
   )
 
-  const onRun = useCallback(() => {
-    const frame = extracted?.frame
-    if (!frame?.ball) {
-      setError('This frame has no ball, so it cannot be the start of a run.')
-      return
-    }
+  const showSequence = useCallback((next: Step[]) => {
     setPlayingFrame(false)
     setPlayingSequence(false)
-    setRunning(true)
-    setError(null)
-    startRun({
-      home_agent: homeAgent,
-      away_agent: awayAgent,
-      iterations,
-      frame: { ...frame, ball: frame.ball },
+    setSequenceXt(null)
+    setSteps(next)
+    setStepIndex(0)
+    setSource('sequence')
+  }, [])
+
+  const onRunPlan = useCallback(() => {
+    const frame = extracted?.frame
+    if (!frame?.ball || !attackingSide) {
+      setPlanError('This frame has no ball or attacking team.')
+      return
+    }
+    const experiments = plannedTurns(plan).flatMap((iterations) =>
+      plan.attack.flatMap((attack) =>
+        plan.defence.map((defence) => ({
+          attack: toAlgo('attack', attack),
+          defence: toAlgo('defend', defence),
+          iterations,
+        })),
+      ),
+    )
+    setPlanRunning(true)
+    setPlanError(null)
+    setPlayingFrame(false)
+    setPlayingSequence(false)
+    startPlan({
+      frame: { ...frame, ball: frame.ball, attacking: attackingSide },
+      experiments,
     })
-      .then((created) => getRun(created.id))
-      .then((result) => {
-        setSteps(result.steps)
-        setStepIndex(0)
-        setSource('sequence')
+      .then((body) => {
+        setPlanResults(body.experiments)
+        const bestAttack = rankSide(
+          body.experiments.map((result) => ({
+            key: configKey('attack', result.attack, result.iterations),
+            label: '',
+            finalXt: result.final_xt,
+          })),
+          'attack',
+        )
+        const winner = body.experiments
+          .filter((result) => configKey('attack', result.attack, result.iterations) === bestAttack?.key)
+          .sort((a, b) => b.final_xt - a.final_xt)[0]
+        if (winner) showSequence(winner.steps)
       })
       .catch((caught: unknown) => {
-        setError(caught instanceof Error ? caught.message : 'The run failed.')
+        setPlanError(caught instanceof Error ? caught.message : 'The experiments failed.')
       })
-      .finally(() => setRunning(false))
-  }, [awayAgent, extracted, homeAgent, iterations])
+      .finally(() => setPlanRunning(false))
+  }, [attackingSide, extracted, plan, showSequence])
 
   useEffect(() => {
     const frame = source === 'sequence' ? steps?.[stepIndex]?.frame : extracted?.frame
     if (!frame?.ball) {
-      setXfcs(null)
-      setXfcsPlayers(null)
+      setXt(null)
+      setXtPlayers(null)
       return
     }
     const controller = new AbortController()
     const markBaseline = source === 'sequence' && stepIndex === 0
     scoreFrame({ ...frame, ball: frame.ball }, attackingSide, controller.signal)
       .then((body) => {
-        setXfcs(body.xfcs)
-        setXfcsPlayers(body.players)
-        if (markBaseline) setBaseline(body.xfcs)
+        setXt(body.xt)
+        setXtPlayers(body.players)
+        if (markBaseline) setBaseline(body.xt)
       })
       .catch((caught: unknown) => {
         if (aborted(caught, controller.signal)) return
@@ -383,6 +448,44 @@ function App() {
       })
     return () => controller.abort()
   }, [attackingSide, extracted, source, stepIndex, steps])
+
+  useEffect(() => {
+    if (!steps) {
+      setSequenceXt(null)
+      return
+    }
+    const frames = steps.filter(
+      (step): step is Step & { frame: SimFrame & { ball: Ball } } => step.frame.ball != null,
+    )
+    const controller = new AbortController()
+    Promise.all(
+      frames.map((step) =>
+        scoreFrame({ ...step.frame, ball: step.frame.ball }, attackingSide, controller.signal).then((body) => ({
+          x: step.index === 0 ? 0 : alongIteration(step.index - 1),
+          iteration: step.index === 0 ? 0 : Math.ceil(step.index / 2),
+          kind: (step.index === 0 ? 'start' : step.actor === attackingSide ? 'attack' : 'defend') as SequencePoint['kind'],
+          xt: body.xt,
+        })),
+      ),
+    )
+      .then((scored) => {
+        if (!controller.signal.aborted) setSequenceXt(scored)
+      })
+      .catch((caught: unknown) => {
+        if (aborted(caught, controller.signal)) return
+        setError(caught instanceof Error ? caught.message : 'Could not score this sequence.')
+      })
+    return () => controller.abort()
+  }, [attackingSide, steps])
+
+  useEffect(() => {
+    if (!dashboardOpen) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setDashboardOpen(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [dashboardOpen])
 
   const trackingFrame = extracted?.frame ?? null
   const sequenceFrame = steps?.[stepIndex]?.frame ?? null
@@ -393,22 +496,15 @@ function App() {
   const marker = game?.markers.find((item) => item.frameId === extracted?.frameId)
   const title =
     source === 'sequence' && steps
-      ? `Step ${stepIndex} · ${actorLabel(steps[stepIndex]?.actor ?? null)}`
+      ? `Step ${stepIndex} · ${actorLabel(steps[stepIndex]?.actor ?? null, attackingSide)}`
       : marker
         ? `${marker.label} · ${extracted?.clock ?? ''}`
         : extracted
           ? `Frame ${extracted.frameId}${extracted.clock ? ` · ${extracted.clock}` : ''}`
           : 'Pitch'
   const atLastFrame = extracted?.nextFrameId == null
-  const attackerContact =
-    xfcsPlayers?.reduce((sum, player) => sum + (player.attack ? player.contact : 0), 0) ?? null
-  const defenderContact =
-    xfcsPlayers?.reduce((sum, player) => sum + (player.attack ? 0 : player.contact), 0) ?? null
-  const weightedShot =
-    attackerContact != null && xfcs != null && attackerContact > 1e-6 ? xfcs / attackerContact : null
-  const rankedPlayers = xfcsPlayers
-    ? [...xfcsPlayers].sort((a, b) => Number(b.attack) - Number(a.attack) || b.contact - a.contact)
-    : null
+  const rawXt = xtPlayers?.reduce((sum, player) => sum + player.xt, 0) ?? null
+  const rankedPlayers = xtPlayers ? [...xtPlayers].sort((a, b) => b.value - a.value) : null
   sceneRef.current = { source, stepIndex, pitch }
 
   return (
@@ -429,6 +525,7 @@ function App() {
                 </option>
               ))}
             </select>
+            {games.length === 0 && !error ? <p className="hint">Loading games…</p> : null}
           </label>
         </header>
 
@@ -499,63 +596,18 @@ function App() {
           </div>
         </section>
 
-        <section className="panel-section" aria-label="Agents">
+        <section className="panel-section" aria-label="Experiments">
           <div className="section-head">
-            <h2>Agents</h2>
+            <h2>Experiments</h2>
           </div>
-          <label className="field">
-            <span>Home</span>
-            <select
-              value={homeAgent}
-              onChange={(event) => setHomeAgent(event.target.value)}
-            >
-              {agents.map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="field">
-            <span>Away</span>
-            <select
-              value={awayAgent}
-              onChange={(event) => setAwayAgent(event.target.value)}
-            >
-              {agents.map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="field">
-            <span>Iterations</span>
-            <input
-              type="number"
-              inputMode="numeric"
-              min={1}
-              max={200}
-              value={iterationsText}
-              onChange={(event) => {
-                const raw = event.target.value
-                setIterationsText(raw)
-                const next = iterationCount(raw)
-                if (next != null) setIterations(next)
-              }}
-              onBlur={(event) => commitIterations(event.currentTarget.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') event.currentTarget.blur()
-              }}
-            />
-          </label>
-          <button
-            type="button"
-            className="run"
-            disabled={running || !extracted?.frame.ball || iterationCount(iterationsText) == null}
-            onClick={onRun}
-          >
-            {running ? 'Running' : 'Run from this frame'}
+          <p className="hint">
+            {experimentCount(plan)} {experimentCount(plan) === 1 ? 'experiment' : 'experiments'} ·{' '}
+            {plannedTurns(plan).length === 1
+              ? `${plannedTurns(plan)[0]} adversarial ${plannedTurns(plan)[0] === 1 ? 'iteration' : 'iterations'}`
+              : `adversarial iterations ${plannedTurns(plan).join(', ')}`}
+          </p>
+          <button type="button" className="run" onClick={() => setPlanOpen(true)} disabled={!extracted?.frame.ball || !attackingSide}>
+            Plan experiments
           </button>
         </section>
 
@@ -579,6 +631,9 @@ function App() {
               >
                 {playingSequence ? 'Pause' : 'Play'}
               </button>
+              <button type="button" className="icon-btn" onClick={() => setDashboardOpen(true)}>
+                Dashboard
+              </button>
               <input
                 type="range"
                 aria-label="Simulation step"
@@ -593,35 +648,35 @@ function App() {
               />
             </div>
             <p className="hint">
-              Step {stepIndex} of {steps.length - 1} · {actorLabel(steps[stepIndex]?.actor ?? null)}
+              Step {stepIndex} of {steps.length - 1} · {actorLabel(steps[stepIndex]?.actor ?? null, attackingSide)}
             </p>
           </section>
         ) : null}
 
         {rankedPlayers ? (
-          <section className="panel-section" aria-label="xFCS components">
+          <section className="panel-section" aria-label="Expected threat">
             <div className="section-head">
               <h2>Components</h2>
             </div>
-            <p className="hint">xFCS sums contact × shot over attackers.</p>
+            <p className="hint">Each attacker, one second on, times the share of the goal they can see.</p>
             <div className="component-scroll">
               <table className="components">
                 <thead>
                   <tr>
                     <th>Player</th>
-                    <th>Contact</th>
-                    <th>Shot | contact</th>
+                    <th>xT</th>
+                    <th>Goal open</th>
                   </tr>
                 </thead>
                 <tbody>
                   {rankedPlayers.map((player) => (
-                    <tr key={`${player.side}-${player.id}`} className={player.attack ? 'is-attack' : undefined}>
+                    <tr key={`${player.side}-${player.id}`} className="is-attack">
                       <td>
                         <span className={`swatch ${player.side}`} />
                         {player.id}
                       </td>
-                      <td>{player.contact.toFixed(3)}</td>
-                      <td>{player.shot == null ? '—' : player.shot.toFixed(3)}</td>
+                      <td>{player.xt.toFixed(3)}</td>
+                      <td>{player.open.toFixed(3)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -647,18 +702,14 @@ function App() {
           </div>
           <div className="chrome-right">
             <div className="glass-chip xfcs-chip" aria-live="polite">
-              <span>xFCS</span>
-              <strong>{xfcs == null ? '—' : xfcs.toFixed(3)}</strong>
+              <span>xT</span>
+              <strong>{xt == null ? '—' : xt.toFixed(3)}</strong>
               <em className="part">
-                {attackerContact == null ? '—' : attackerContact.toFixed(3)} attacker contact
-                {defenderContact == null ? '' : ` · ${defenderContact.toFixed(3)} defenders`}
+                {rawXt == null ? '—' : rawXt.toFixed(3)} before the goal is blocked
               </em>
-              <em className="part">
-                {weightedShot == null ? '—' : weightedShot.toFixed(3)} shot | contact
-              </em>
-              {source === 'sequence' && baseline != null && xfcs != null ? (
-                <em className={xfcs - baseline < 0 ? 'down' : undefined}>
-                  {(xfcs - baseline >= 0 ? '+' : '') + (xfcs - baseline).toFixed(3)} from start
+              {source === 'sequence' && baseline != null && xt != null ? (
+                <em className={xt - baseline < 0 ? 'down' : undefined}>
+                  {(xt - baseline >= 0 ? '+' : '') + (xt - baseline).toFixed(3)} from start
                 </em>
               ) : null}
             </div>
@@ -676,10 +727,10 @@ function App() {
             </label>
             <ul className="legend glass-chip">
             <li>
-              <span className="swatch home" /> Home
+              <span className={`swatch ${attackingSide ?? 'home'}`} /> Attack
             </li>
             <li>
-              <span className="swatch away" /> Away
+              <span className={`swatch ${attackingSide === 'away' ? 'home' : 'away'}`} /> Defence
             </li>
             <li>
               <span className="swatch ball" /> Ball
@@ -687,8 +738,23 @@ function App() {
           </ul>
           </div>
         </div>
-        <div className="pitch-stage">
-          <div className="pitch-frame">
+        <div
+          ref={stageRef}
+          className={panning ? 'pitch-stage is-panning' : 'pitch-stage'}
+          title="Drag to pan. Scroll to zoom. Double-click to reset."
+          onPointerDown={onStagePointerDown}
+          onDoubleClick={(event) => {
+            const target = event.target
+            if (target instanceof Element && target.closest('.player-mark, .ball-mark')) return
+            commitView(fittedView)
+          }}
+        >
+          <div
+            className="pitch-frame"
+            style={{
+              transform: `translate(calc(-50% + ${pitchView.panX}px), calc(-50% + ${pitchView.panY}px)) scale(${pitchView.zoom})`,
+            }}
+          >
             <Pitch
               crop="full"
               attackingDirection={attackingDirection}
@@ -712,6 +778,7 @@ function App() {
                     project,
                     playerRadius,
                     draggingId,
+                    attackingSide,
                     onPointerDown,
                   })
                 : null}
@@ -719,6 +786,58 @@ function App() {
           </div>
         </div>
       </section>
+      {dashboardOpen ? (
+        <div className="dashboard-backdrop" onClick={() => setDashboardOpen(false)}>
+          <div
+            className="dashboard-frame"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="dashboard-title"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="dashboard-head">
+              <h2 id="dashboard-title">Dashboard</h2>
+              <button type="button" className="icon-btn" onClick={() => setDashboardOpen(false)}>
+                Close
+              </button>
+            </div>
+            <p className="hint">
+              xT from the opening frame, then after each move. Gold is the attacking team, blue is the defence.
+            </p>
+            <div className="dashboard-legend">
+              <span>
+                <i className="chart-key start" /> Start
+              </span>
+              <span>
+                <i className="chart-key attack" /> Attack
+              </span>
+              <span>
+                <i className="chart-key defend" /> Defence
+              </span>
+            </div>
+            {sequenceXt == null ? <p className="hint">Scoring the sequence…</p> : <ObjectiveChart points={sequenceXt} />}
+          </div>
+        </div>
+      ) : null}
+      {planOpen && attackingSide && extracted?.frame.ball ? (
+        <ExperimentScreen
+          plan={plan}
+          results={planResults}
+          running={planRunning}
+          error={planError}
+          attacking={attackingSide}
+          onPlan={(next) => {
+            setPlan(next)
+            setPlanResults(null)
+          }}
+          onClose={() => setPlanOpen(false)}
+          onRun={onRunPlan}
+          onShow={(next) => {
+            showSequence(next)
+            setPlanOpen(false)
+          }}
+        />
+      ) : null}
     </main>
   )
 }

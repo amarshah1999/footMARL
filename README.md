@@ -12,14 +12,14 @@ The backend is one file, `footmarl.py`. The Campos UI is not built yet. The plan
 python footmarl.py
 ```
 
-Two iterations of the built-in placeholders print five frames. `nudge_home` steps every home player +1 m in x. `nudge_away` steps every away player −1 m in x. The ball stays where it started.
+Two iterations of `static` against `static` print five frames. Neither team moves. The ball stays where it started.
 
 ```
 step 0 actor=None  home [h1=-10, h2=-8]  away [a1=10, a2=8]  ball=0
-step 1 actor=home  home [h1=-9, h2=-7]  away [a1=10, a2=8]  ball=0
-step 2 actor=away  home [h1=-9, h2=-7]  away [a1=9, a2=7]  ball=0
-step 3 actor=home  home [h1=-8, h2=-6]  away [a1=9, a2=7]  ball=0
-step 4 actor=away  home [h1=-8, h2=-6]  away [a1=8, a2=6]  ball=0
+step 1 actor=home  home [h1=-10, h2=-8]  away [a1=10, a2=8]  ball=0
+step 2 actor=away  home [h1=-10, h2=-8]  away [a1=10, a2=8]  ball=0
+step 3 actor=home  home [h1=-10, h2=-8]  away [a1=10, a2=8]  ball=0
+step 4 actor=away  home [h1=-10, h2=-8]  away [a1=10, a2=8]  ball=0
 ```
 
 Serve the same app:
@@ -38,7 +38,7 @@ Coordinates are metres with the origin at the pitch centre, the same frame datab
 
 ## Adding an agent
 
-Subclass `Agent`, implement `act`, and call `register`. The name is what `POST /run` selects. `PlaceholderAgent` is the stand-in: it shifts every player on its team by a fixed `(dx, dy)`.
+Subclass `Agent`, implement `act`, and call `register`. The name is what `POST /run` selects. `static` is the frozen side: it returns its players unchanged, so the other agent can be compared with and without an opponent.
 
 ```python
 class HoldAgent(Agent):
@@ -50,7 +50,7 @@ class HoldAgent(Agent):
 register(HoldAgent())
 ```
 
-Registered names today: `nudge_home`, `nudge_away`.
+Registered names today: `static`, plus the annealing and trained policies.
 
 ## API
 
@@ -66,8 +66,8 @@ Runs are kept in memory on the process. Restarting the server drops them.
 
 ```json
 {
-  "home_agent": "nudge_home",
-  "away_agent": "nudge_away",
+  "home_agent": "static",
+  "away_agent": "static",
   "iterations": 2,
   "frame": {
     "pitch_length": 105,

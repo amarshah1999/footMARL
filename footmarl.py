@@ -10,7 +10,8 @@ Serve it:
 
 An agent sees the whole frame and returns the players on its own team.
 The runner copies those players back in and leaves the other team and the
-ball untouched. Replace PlaceholderAgent.act with a real policy.
+ball untouched. `static` returns its team unchanged, so the other agent
+plays against a frozen side.
 """
 
 from __future__ import annotations
@@ -61,6 +62,7 @@ class Frame:
     ball: Ball
     pitch_length: float = 105.0
     pitch_width: float = 68.0
+    attacking: Side | None = None
 
     def team(self, side: Side) -> list[Player]:
         return self.home if side == "home" else self.away
@@ -82,16 +84,14 @@ class Agent:
         raise NotImplementedError
 
 
-class PlaceholderAgent(Agent):
-    """Moves every player on its team by a fixed step. Swap `act` for RL."""
+class StaticAgent(Agent):
+    """Leave this team where it stands. The other agent then has no opponent."""
 
-    def __init__(self, name: str, dx: float, dy: float) -> None:
+    def __init__(self, name: str = "static") -> None:
         self.name = name
-        self.dx = dx
-        self.dy = dy
 
     def act(self, frame: Frame, side: Side) -> list[Player]:
-        return [player.moved(self.dx, self.dy) for player in frame.team(side)]
+        return list(frame.team(side))
 
 
 AGENTS: dict[str, Agent] = {}
@@ -102,8 +102,7 @@ def register(agent: Agent) -> Agent:
     return agent
 
 
-register(PlaceholderAgent("nudge_home", dx=1.0, dy=0.0))
-register(PlaceholderAgent("nudge_away", dx=-1.0, dy=0.0))
+register(StaticAgent())
 
 
 def _register_annealers() -> None:
@@ -114,7 +113,16 @@ def _register_annealers() -> None:
     register(AnnealAgent("anneal_defend", minimize=True))
 
 
+def _register_rl() -> None:
+    from rl import build_rl_agent
+
+    RLAgent = build_rl_agent(Agent)
+    register(RLAgent("rl_attack", "attack"))
+    register(RLAgent("rl_defend", "defend"))
+
+
 _register_annealers()
+_register_rl()
 
 
 def apply_team(frame: Frame, side: Side, updated: list[Player]) -> Frame:
@@ -138,7 +146,7 @@ def run(home_agent: Agent, away_agent: Agent, frame: Frame, iterations: int) -> 
         raise ValueError("iterations must be at least 1")
     current = copy.deepcopy(frame)
     history = [Step(index=0, actor=None, frame=copy.deepcopy(current))]
-    for turn in range(1, iterations + 1):
+    for _turn in range(1, iterations + 1):
         current = apply_team(current, "home", home_agent.act(current, "home"))
         history.append(Step(index=len(history), actor="home", frame=copy.deepcopy(current)))
         current = apply_team(current, "away", away_agent.act(current, "away"))
@@ -178,6 +186,7 @@ class FrameIn(BaseModel):
             ball=Ball(**self.ball.model_dump()),
             pitch_length=self.pitch_length,
             pitch_width=self.pitch_width,
+            attacking=self.attacking,
         )
 
 
@@ -186,6 +195,28 @@ class RunIn(BaseModel):
     away_agent: str
     iterations: int = Field(ge=1, le=200)
     frame: FrameIn
+
+
+class AlgoConfig(BaseModel):
+    agent: str
+    sa_iterations: int = Field(default=1000, ge=2, le=5000)
+    perturbation: float = Field(default=0.5, gt=0, le=10)
+    patience: int = Field(default=1000, ge=1, le=5000)
+
+
+class ExperimentSpec(BaseModel):
+    attack: AlgoConfig
+    defence: AlgoConfig
+    iterations: int = Field(ge=1, le=200)
+
+
+class PlanIn(BaseModel):
+    frame: FrameIn
+    experiments: list[ExperimentSpec] = Field(min_length=1, max_length=24)
+
+
+_ATTACK_AGENTS = {"rl_attack", "anneal_attack", "static"}
+_DEFEND_AGENTS = {"rl_defend", "anneal_defend", "static"}
 
 
 app = FastAPI(title="footMARL")
@@ -233,6 +264,18 @@ def agents() -> dict[str, list[str]]:
     return {"agents": sorted(AGENTS)}
 
 
+@app.post("/xt")
+def expected_threat(body: FrameIn) -> dict:
+    from xt import score
+
+    try:
+        payload = body.model_dump()
+        attacking = payload.pop("attacking")
+        return score(payload, attacking)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
 @app.post("/xfcs")
 def expected_first_contact_shot(body: FrameIn) -> dict:
     try:
@@ -250,6 +293,68 @@ def expected_first_contact_shot(body: FrameIn) -> dict:
     return value
 
 
+def _step_payload(step: Step) -> dict:
+    return {"index": step.index, "actor": step.actor, "frame": asdict(step.frame)}
+
+
+def _xt_series(history: list[Step]) -> list[float]:
+    from xt import score
+
+    values = []
+    for step in history:
+        payload = asdict(step.frame)
+        values.append(float(score(payload, payload.get("attacking"))["xt"]))
+    return values
+
+
+def _configure_anneal(agent: Agent, config: AlgoConfig) -> None:
+    if not hasattr(agent, "sa_iterations"):
+        return
+    agent.sa_iterations = config.sa_iterations
+    agent.perturbation = config.perturbation
+    agent.patience = config.patience
+
+
+@app.post("/plan")
+def plan(body: PlanIn) -> dict:
+    """Run every listed matchup on the same frame and return each xT series."""
+    frame = body.frame.to_frame()
+    results = []
+    for index, spec in enumerate(body.experiments):
+        if spec.attack.agent not in _ATTACK_AGENTS:
+            raise HTTPException(400, f"{spec.attack.agent} is not an attacking agent")
+        if spec.defence.agent not in _DEFEND_AGENTS:
+            raise HTTPException(400, f"{spec.defence.agent} is not a defending agent")
+        if frame.attacking not in {"home", "away"}:
+            raise HTTPException(400, "the frame has no attacking team")
+        try:
+            attack_agent = AGENTS[spec.attack.agent]
+            defend_agent = AGENTS[spec.defence.agent]
+        except KeyError as exc:
+            raise HTTPException(404, f"unknown agent {exc.args[0]}") from exc
+        home_agent = attack_agent if frame.attacking == "home" else defend_agent
+        away_agent = defend_agent if frame.attacking == "home" else attack_agent
+        _configure_anneal(attack_agent, spec.attack)
+        _configure_anneal(defend_agent, spec.defence)
+        try:
+            history = run(home_agent, away_agent, frame, spec.iterations)
+        except (FileNotFoundError, ValueError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+        series = _xt_series(history)
+        results.append(
+            {
+                "index": index,
+                "attack": spec.attack.model_dump(),
+                "defence": spec.defence.model_dump(),
+                "iterations": spec.iterations,
+                "xt": series,
+                "final_xt": series[-1],
+                "steps": [_step_payload(step) for step in history],
+            }
+        )
+    return {"experiments": results}
+
+
 @app.post("/run")
 def start(body: RunIn) -> dict:
     try:
@@ -257,7 +362,10 @@ def start(body: RunIn) -> dict:
         away_agent = AGENTS[body.away_agent]
     except KeyError as exc:
         raise HTTPException(404, f"unknown agent {exc.args[0]}") from exc
-    history = run(home_agent, away_agent, body.frame.to_frame(), body.iterations)
+    try:
+        history = run(home_agent, away_agent, body.frame.to_frame(), body.iterations)
+    except (FileNotFoundError, ValueError) as exc:
+        raise HTTPException(400, str(exc)) from exc
     run_id = uuid4().hex
     RUNS[run_id] = history
     return {"id": run_id, "steps": len(history)}
@@ -270,10 +378,7 @@ def frames(run_id: str) -> dict:
         raise HTTPException(404, "unknown run")
     return {
         "id": run_id,
-        "steps": [
-            {"index": step.index, "actor": step.actor, "frame": asdict(step.frame)}
-            for step in history
-        ],
+        "steps": [_step_payload(step) for step in history],
     }
 
 
@@ -286,7 +391,7 @@ def demo_frame() -> Frame:
 
 
 def main() -> None:
-    history = run(AGENTS["nudge_home"], AGENTS["nudge_away"], demo_frame(), iterations=2)
+    history = run(AGENTS["static"], AGENTS["static"], demo_frame(), iterations=2)
     for step in history:
         home = ", ".join(f"{p.id}={p.x:.0f}" for p in step.frame.home)
         away = ", ".join(f"{p.id}={p.x:.0f}" for p in step.frame.away)

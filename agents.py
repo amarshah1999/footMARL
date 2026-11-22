@@ -8,6 +8,7 @@ annealer then moves only the acting team. The rest of the match is not loaded.
 
 from __future__ import annotations
 
+import logging
 import warnings
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
@@ -43,10 +44,17 @@ from kloppy.domain import (
 
 # The packaged annealer maximises, starts its best score at 0, and uses a
 # temperature schedule built for objectives on the order of 100 points.
-# Reporting 100 * (change in xFCS) keeps the start at 0 and puts a real
-# xFCS change on that scale. The defender maximises the drop in xFCS.
+# Reporting 100 * (change in open-goal xT) keeps the start at 0 and puts a real
+# change on that scale. The defender maximises the drop in xT.
 SCALE = 100.0
-ITERATIONS = 200
+ITERATIONS = 1000
+# Each proposal moves one player by at most this many metres in x and in y.
+PERTURBATION = 0.5
+# The library stops when a multiple of this many steps has not improved the best
+# score. Its loop is range(1, ITERATIONS), so this check never runs while
+# PATIENCE is greater than or equal to ITERATIONS.
+PATIENCE = ITERATIONS
+VERBOSE = True
 
 
 class PitchConstraint(Constraint):
@@ -62,8 +70,8 @@ class PitchConstraint(Constraint):
         return abs(x) <= self.half_length and abs(y) <= self.half_width
 
 
-class XfcsObjective(ObjectiveTerm):
-    """Score a proposed frame by how its xFCS moves from the start."""
+class ThreatObjective(ObjectiveTerm):
+    """Score a proposed frame by how its open-goal xT moves from the start."""
 
     def __init__(self, frame: Frame, columns: dict[str, Player], baseline: float, minimize: bool) -> None:
         super().__init__(computation_type=ObjectiveType.PLAYER)
@@ -73,9 +81,9 @@ class XfcsObjective(ObjectiveTerm):
         self.sign = -1.0 if minimize else 1.0
 
     def compute(self, input_frame) -> float:
-        from xfcs import score
+        from xt import score
 
-        value = score(_payload(self.frame, self.columns, input_frame))["xfcs"]
+        value = score(_payload(self.frame, self.columns, input_frame), self.frame.attacking)["xt"]
         return SCALE * self.sign * (value - self.baseline)
 
 
@@ -85,28 +93,45 @@ def build_annealer(agent_base):
     class AnnealAgent(agent_base):
         """Move this team with simulated annealing, then return that frame.
 
-        ``minimize`` is false for the attacker (raise xFCS) and true for the
-        defender (lower xFCS). The search stops at ``ITERATIONS``. The decision
+        ``minimize`` is false for the attacker (raise xT) and true for the
+        defender (lower xT). The search stops at ``ITERATIONS``. The decision
         is the best frame the annealer returns.
         """
 
         def __init__(self, name: str, minimize: bool) -> None:
             self.name = name
             self.minimize = minimize
+            self.sa_iterations = ITERATIONS
+            self.perturbation = PERTURBATION
+            self.patience = PATIENCE
 
         def act(self, frame, side):
             from footmarl import Player
 
-            moved = _search(frame, side, self.minimize)
             return [
                 Player(player.id, x, y, player.vx, player.vy)
-                for player, x, y in moved
+                for player, x, y in _search(
+                    frame,
+                    side,
+                    self.minimize,
+                    iterations=self.sa_iterations,
+                    perturbation=self.perturbation,
+                    patience=self.patience,
+                )
             ]
 
     return AnnealAgent
 
 
-def _search(frame, side, minimize: bool):
+def _search(
+    frame,
+    side,
+    minimize: bool,
+    *,
+    iterations: int = ITERATIONS,
+    perturbation: float = PERTURBATION,
+    patience: int = PATIENCE,
+):
     columns = _columns(frame)
     # The parameter is named for defenders, but it is just the columns the
     # annealer is allowed to move. Attackers go in the same list.
@@ -114,22 +139,41 @@ def _search(frame, side, minimize: bool):
     if not defending_players_to_optimize:
         return []
     game, frame_idx = _game(frame, columns)
-    from xfcs import score
+    from xt import score
 
-    baseline = score(_payload(frame, columns, game.tracking_data.loc[frame_idx]))["xfcs"]
+    baseline = score(_payload(frame, columns, game.tracking_data.loc[frame_idx]), frame.attacking)["xt"]
+    if VERBOSE:
+        _enable_anneal_log()
+        _log.info(
+            "anneal %s %s, %s iterations, patience %s, perturbation %.1fm, xT %.4f",
+            side,
+            "minimize" if minimize else "maximize",
+            iterations,
+            patience,
+            perturbation,
+            baseline,
+        )
     result = optimize_tracking_frame(
         game=game,
         selected_frame_idx=frame_idx,
-        objective_terms=[XfcsObjective(frame, columns, baseline, minimize)],
+        objective_terms=[ThreatObjective(frame, columns, baseline, minimize)],
         weights=[1.0],
         constraints=[PitchConstraint(frame.pitch_length, frame.pitch_width)],
         algorithm=SimulatedAnnealing,
         defending_players_to_optimize=defending_players_to_optimize,
-        num_iterations=ITERATIONS,
-        patience=ITERATIONS,
-        verbose=False,
+        num_iterations=iterations,
+        patience=patience,
+        distance_perturbation=perturbation,
+        verbose=VERBOSE,
         random_state=42,
     )
+    if VERBOSE:
+        _log.info(
+            "anneal %s %s finished, best objective %.3f (started at 0)",
+            side,
+            "minimize" if minimize else "maximize",
+            result.best_result,
+        )
     best = result.best_frame
     return [
         (
@@ -139,6 +183,25 @@ def _search(frame, side, minimize: bool):
         )
         for column in defending_players_to_optimize
     ]
+
+
+_log = logging.getLogger("footmarl.anneal")
+
+
+def _enable_anneal_log() -> None:
+    """The packaged logger is pinned to CRITICAL, which hides the early-exit warning."""
+    packaged = logging.getLogger("databallpy.optimization.simulated_annealing")
+    packaged.setLevel(logging.INFO)
+    if not any(getattr(handler, "_footmarl_anneal", False) for handler in packaged.handlers):
+        handler = logging.StreamHandler()
+        handler.setLevel(logging.INFO)
+        handler.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
+        handler._footmarl_anneal = True  # type: ignore[attr-defined]
+        packaged.addHandler(handler)
+    if not _log.handlers:
+        _log.setLevel(logging.INFO)
+        _log.propagate = False
+        _log.addHandler(packaged.handlers[-1])
 
 
 def _columns(frame: Frame) -> dict[str, Player]:

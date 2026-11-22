@@ -72,6 +72,8 @@ class Game:
         self._index(tracking)
 
     def _index(self, path: Path) -> None:
+        if self._load_index(path):
+            return
         with path.open("rb") as handle:
             while True:
                 offset = handle.tell()
@@ -92,6 +94,39 @@ class Game:
                 self.ids.append(frame_id)
                 self.offsets.append(offset)
                 self.periods.append(period)
+        self._save_index(path)
+
+    def _index_cache(self) -> Path:
+        return Path(__file__).resolve().parent / ".cache" / "frame-index" / f"{self.id}.json"
+
+    def _load_index(self, path: Path) -> bool:
+        cache = self._index_cache()
+        if not cache.exists():
+            return False
+        stat = path.stat()
+        try:
+            payload = json.loads(cache.read_text())
+        except json.JSONDecodeError:
+            return False
+        if payload.get("size") != stat.st_size or payload.get("mtime_ns") != stat.st_mtime_ns:
+            return False
+        self.ids = payload["ids"]
+        self.offsets = payload["offsets"]
+        self.periods = payload["periods"]
+        self.index_of = {frame_id: index for index, frame_id in enumerate(self.ids)}
+        return True
+
+    def _save_index(self, path: Path) -> None:
+        stat = path.stat()
+        cache = self._index_cache()
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps({
+            "size": stat.st_size,
+            "mtime_ns": stat.st_mtime_ns,
+            "ids": self.ids,
+            "offsets": self.offsets,
+            "periods": self.periods,
+        }))
 
     @property
     def label(self) -> str:

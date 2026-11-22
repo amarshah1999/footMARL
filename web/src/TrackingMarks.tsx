@@ -39,6 +39,7 @@ export function trackingMarks({
   project,
   playerRadius = DEFAULT_PLAYER_RADIUS,
   draggingId = null,
+  attackingSide = null,
   onPointerDown,
   onPointerMove,
   onPointerUp,
@@ -50,6 +51,7 @@ export function trackingMarks({
   project: ProjectFn
   playerRadius?: number
   draggingId?: string | null
+  attackingSide?: Side | null
   onPointerDown?: (markId: string, event: PointerEvent<SVGGElement> | MouseEvent<SVGGElement>) => void
   onPointerMove?: (event: PointerEvent<SVGGElement>) => void
   onPointerUp?: (event: PointerEvent<SVGGElement>) => void
@@ -81,7 +83,7 @@ export function trackingMarks({
         key={markId}
         className={dragging ? 'player-mark is-dragging' : 'player-mark'}
         role="button"
-        aria-label={`${side} ${player.id}`}
+        aria-label={`${attackingSide == null ? side : side === attackingSide ? 'attack' : 'defence'} ${player.id}`}
         onPointerDown={onPointerDown ? (event) => onPointerDown(markId, event) : undefined}
         onMouseDown={onPointerDown ? (event) => onPointerDown(markId, event) : undefined}
         onPointerMove={onPointerMove}
