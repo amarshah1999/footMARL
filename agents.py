@@ -44,8 +44,8 @@ from kloppy.domain import (
 
 # The packaged annealer maximises, starts its best score at 0, and uses a
 # temperature schedule built for objectives on the order of 100 points.
-# Reporting 100 * (change in open-goal xT) keeps the start at 0 and puts a real
-# change on that scale. The defender maximises the drop in xT.
+# Reporting 100 * (change in the objective) keeps the start at 0 and puts a real
+# change on that scale. The defender maximises the drop in that objective.
 SCALE = 100.0
 ITERATIONS = 1000
 # Each proposal moves one player by at most this many metres in x and in y.
@@ -71,7 +71,7 @@ class PitchConstraint(Constraint):
 
 
 class ThreatObjective(ObjectiveTerm):
-    """Score a proposed frame by how its open-goal xT moves from the start."""
+    """Score a proposed frame by how its shot quality moves from the start."""
 
     def __init__(self, frame: Frame, columns: dict[str, Player], baseline: float, minimize: bool) -> None:
         super().__init__(computation_type=ObjectiveType.PLAYER)
@@ -87,15 +87,58 @@ class ThreatObjective(ObjectiveTerm):
         return SCALE * self.sign * (value - self.baseline)
 
 
+class PressureObjective(ObjectiveTerm):
+    """Score a proposed frame by how mean pressure on the attackers moves.
+
+    The annealer weights this at -0.1 against shot quality. Because the defender
+    already flips the sign to minimise shot quality, that same flip makes the
+    defender maximise pressure.
+    """
+
+    def __init__(self, attacking: str, baseline: float, minimize: bool, pitch: tuple[float, float]) -> None:
+        super().__init__(computation_type=ObjectiveType.PLAYER)
+        self.attacking = attacking
+        self.baseline = baseline
+        self.sign = -1.0 if minimize else 1.0
+        self.pitch = pitch
+
+    def compute(self, input_frame) -> float:
+        from objective import pressure_on_row
+
+        value = pressure_on_row(input_frame, self.attacking, self.pitch)
+        return SCALE * self.sign * (value - self.baseline)
+
+
+class PitchControlObjective(ObjectiveTerm):
+    """Score a proposed frame by how weighted pitch control moves from the start.
+
+    The DataBallPy score is positive when the defending team holds more of the
+    high-threat space. The weight on this term is negative. Combined with the
+    sign below, the attacker minimises that score and the defender maximises it.
+    """
+
+    def __init__(self, game, baseline: float, minimize: bool) -> None:
+        super().__init__(computation_type=ObjectiveType.GRID)
+        self.game = game
+        self.baseline = baseline
+        self.sign = -1.0 if minimize else 1.0
+
+    def compute(self, input_frame) -> float:
+        from objective import pitch_control_on_row
+
+        value = pitch_control_on_row(input_frame, self.game)
+        return SCALE * self.sign * (value - self.baseline)
+
+
 def build_annealer(agent_base):
     """Subclass the runner's ``Agent`` once that class exists."""
 
     class AnnealAgent(agent_base):
         """Move this team with simulated annealing, then return that frame.
 
-        ``minimize`` is false for the attacker (raise xT) and true for the
-        defender (lower xT). The search stops at ``ITERATIONS``. The decision
-        is the best frame the annealer returns.
+        ``minimize`` is false for the attacker (raise the objective) and true
+        for the defender (lower it). The search stops at ``ITERATIONS``. The
+        decision is the best frame the annealer returns.
         """
 
         def __init__(self, name: str, minimize: bool) -> None:
@@ -139,25 +182,58 @@ def _search(
     if not defending_players_to_optimize:
         return []
     game, frame_idx = _game(frame, columns)
+    from objective import PITCH_CONTROL_WEIGHT, PRESSURE_WEIGHT, pitch_control_on_row, pressure_on_row
     from xt import score
 
-    baseline = score(_payload(frame, columns, game.tracking_data.loc[frame_idx]), frame.attacking)["xt"]
+    tracking = game.tracking_data
+    for column, player in columns.items():
+        tracking[f"{column}_vx"] = float(player.vx)
+        tracking[f"{column}_vy"] = float(player.vy)
+    if frame.attacking in {"home", "away"}:
+        tracking.loc[frame_idx, "team_possession"] = frame.attacking
+    start = tracking.loc[frame_idx]
+    payload = _payload(frame, columns, start)
+    baseline = score(payload, frame.attacking)["xt"]
+    baseline_pressure = pressure_on_row(
+        start,
+        frame.attacking or "",
+        (frame.pitch_length, frame.pitch_width),
+    )
+    baseline_pitch = (
+        pitch_control_on_row(start, game) if frame.attacking in {"home", "away"} else 0.0
+    )
     if VERBOSE:
         _enable_anneal_log()
         _log.info(
-            "anneal %s %s, %s iterations, patience %s, perturbation %.1fm, xT %.4f",
+            "anneal %s %s, %s iterations, patience %s, perturbation %.1fm, shot %.4f, pressure %.3f, pitch %.3f",
             side,
             "minimize" if minimize else "maximize",
             iterations,
             patience,
             perturbation,
             baseline,
+            baseline_pressure,
+            baseline_pitch,
         )
+    terms: list[ObjectiveTerm] = [ThreatObjective(frame, columns, baseline, minimize)]
+    weights = [1.0]
+    if frame.attacking in {"home", "away"}:
+        terms.append(
+            PressureObjective(
+                frame.attacking,
+                baseline_pressure,
+                minimize,
+                (frame.pitch_length, frame.pitch_width),
+            )
+        )
+        weights.append(PRESSURE_WEIGHT)
+        terms.append(PitchControlObjective(game, baseline_pitch, minimize))
+        weights.append(PITCH_CONTROL_WEIGHT)
     result = optimize_tracking_frame(
         game=game,
         selected_frame_idx=frame_idx,
-        objective_terms=[ThreatObjective(frame, columns, baseline, minimize)],
-        weights=[1.0],
+        objective_terms=terms,
+        weights=weights,
         constraints=[PitchConstraint(frame.pitch_length, frame.pitch_width)],
         algorithm=SimulatedAnnealing,
         defending_players_to_optimize=defending_players_to_optimize,
@@ -253,7 +329,7 @@ def _game(frame: Frame, columns: dict[str, Player]) -> tuple[object, int]:
         statistics=[],
         other_data={},
         ball_coordinates=Point3D(frame.ball.x, frame.ball.y, frame.ball.z),
-        ball_owning_team=home,
+        ball_owning_team=teams.get(frame.attacking, home),
         ball_state=BallState.ALIVE,
         period=period,
         players_data={

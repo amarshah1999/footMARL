@@ -5,7 +5,12 @@ import type { Ball, Player, Side } from './types'
 
 const TEAM_COLOURS: Record<Side, string> = {
   home: '#f6c945',
-  away: '#ff4d6d',
+  away: '#7eb6ff',
+}
+
+const ROLE_COLOURS = {
+  attack: '#f6c945',
+  defend: '#7eb6ff',
 }
 
 const VELOCITY_SECONDS = 1
@@ -76,7 +81,11 @@ export function trackingMarks({
     const point = project(campos.x, campos.y)
     const end = velocityEnd(player, campos, pitch)
     const endPoint = end ? project(end.x, end.y) : null
-    const colour = TEAM_COLOURS[side]
+    const colour = attackingSide
+      ? side === attackingSide
+        ? ROLE_COLOURS.attack
+        : ROLE_COLOURS.defend
+      : TEAM_COLOURS[side]
     const dragging = markId === draggingId
     return (
       <g

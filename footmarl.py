@@ -17,6 +17,7 @@ plays against a frozen side.
 from __future__ import annotations
 
 import copy
+import logging
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal
@@ -28,6 +29,15 @@ from pydantic import BaseModel, Field
 from extract import DEMO_GAME_ID, Game, open_library
 
 Side = Literal["home", "away"]
+_QUIET_ITERATIONS = 3
+_XT_EPS = 1e-6
+_log = logging.getLogger("footmarl")
+if not _log.handlers:
+    _handler = logging.StreamHandler()
+    _handler.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
+    _log.addHandler(_handler)
+    _log.setLevel(logging.INFO)
+    _log.propagate = False
 
 
 @dataclass
@@ -140,17 +150,46 @@ def apply_team(frame: Frame, side: Side, updated: list[Player]) -> Frame:
     return nxt
 
 
+def _objective(frame: Frame) -> float:
+    from objective import evaluate
+
+    payload = asdict(frame)
+    return float(evaluate(payload, payload.get("attacking"))["total"])
+
+
 def run(home_agent: Agent, away_agent: Agent, frame: Frame, iterations: int) -> list[Step]:
-    """Home moves, then away sees that frame and moves. Repeat `iterations` times."""
+    """Home moves, then away sees that frame and moves. Repeat `iterations` times.
+
+    Stop early when attack and defence both leave the objective unchanged for
+    three adversarial iterations in a row. The requested count is still the
+    maximum. The objective is shot quality, minus 0.1 times defensive pressure,
+    minus weighted pitch control.
+    """
     if iterations < 1:
         raise ValueError("iterations must be at least 1")
     current = copy.deepcopy(frame)
     history = [Step(index=0, actor=None, frame=copy.deepcopy(current))]
-    for _turn in range(1, iterations + 1):
+    previous = _objective(current)
+    quiet = 0
+    for turn in range(1, iterations + 1):
         current = apply_team(current, "home", home_agent.act(current, "home"))
         history.append(Step(index=len(history), actor="home", frame=copy.deepcopy(current)))
+        after_home = _objective(current)
         current = apply_team(current, "away", away_agent.act(current, "away"))
         history.append(Step(index=len(history), actor="away", frame=copy.deepcopy(current)))
+        after_away = _objective(current)
+        if abs(after_home - previous) > _XT_EPS or abs(after_away - after_home) > _XT_EPS:
+            quiet = 0
+        else:
+            quiet += 1
+        previous = after_away
+        if quiet >= _QUIET_ITERATIONS:
+            _log.info(
+                "stopping after %s adversarial iterations; attack and defence left the objective unchanged for the last %s",
+                turn,
+                _QUIET_ITERATIONS,
+            )
+            break
     return history
 
 
@@ -266,12 +305,12 @@ def agents() -> dict[str, list[str]]:
 
 @app.post("/xt")
 def expected_threat(body: FrameIn) -> dict:
-    from xt import score
+    from objective import evaluate
 
     try:
         payload = body.model_dump()
         attacking = payload.pop("attacking")
-        return score(payload, attacking)
+        return evaluate(payload, attacking)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -298,12 +337,12 @@ def _step_payload(step: Step) -> dict:
 
 
 def _xt_series(history: list[Step]) -> list[float]:
-    from xt import score
+    from objective import evaluate
 
     values = []
     for step in history:
         payload = asdict(step.frame)
-        values.append(float(score(payload, payload.get("attacking"))["xt"]))
+        values.append(float(evaluate(payload, payload.get("attacking"))["total"]))
     return values
 
 
@@ -317,7 +356,7 @@ def _configure_anneal(agent: Agent, config: AlgoConfig) -> None:
 
 @app.post("/plan")
 def plan(body: PlanIn) -> dict:
-    """Run every listed matchup on the same frame and return each xT series."""
+    """Run every listed matchup on the same frame and return each objective series."""
     frame = body.frame.to_frame()
     results = []
     for index, spec in enumerate(body.experiments):

@@ -1,10 +1,9 @@
 """Sum of expected threat for the attacking team.
 
 Each attacker is placed where they will be one second later. DataBallPy's
-open-play xT grid gives the value of that cell, and a defender standing in a
-sight line to the goal scales it down by the share of the goal they block.
-The metric is the sum of those products. Players may overlap; collisions are
-ignored.
+open-play xT grid gives the value of that cell. The share of the goal a
+defender blocks is still measured, but it is not applied: the metric is the
+sum of the raw cell values. Players may overlap; collisions are ignored.
 """
 
 from __future__ import annotations
@@ -24,7 +23,9 @@ _GRID = np.load(Path(__import__("databallpy").__file__).parent / "models" / "ope
 
 
 def score(frame: dict, attacking: str | None = None) -> dict:
-    """xT of every attacker, one second on, times how much of the goal they can see.
+    """xT of every attacker, one second on.
+
+    The goal-mouth fraction is still returned on each player. It does not scale the total.
 
     Attackers and defenders are both moved by their current velocity for one
     second before the sight lines are drawn. A 180 degree turn puts the
@@ -64,7 +65,8 @@ def score(frame: dict, attacking: str | None = None) -> dict:
             _GRID,
         ))
         open_goal = _open_goal(player["x"], player["y"], defenders, goal_x)
-        value = threat * open_goal
+        # value = threat * open_goal
+        value = threat
         total += value
         rows.append({
             "side": player["side"],

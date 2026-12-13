@@ -17,7 +17,7 @@ export function ObjectiveChart({ points }: { points: SequencePoint[] }) {
   const plotWidth = width - pad.left - pad.right
   const plotHeight = height - pad.top - pad.bottom
   if (points.length === 0) {
-    return <p className="hint">Run a sequence to plot xT.</p>
+    return <p className="hint">Run a sequence to plot the objective.</p>
   }
   const xs = points.map((point) => point.x)
   const xMin = xs[0] - 0.35
@@ -35,9 +35,9 @@ export function ObjectiveChart({ points }: { points: SequencePoint[] }) {
   const line = points.map((point, index) => `${xOf(xs[index])},${yOf(point.xt)}`).join(' ')
 
   return (
-    <svg className="objective-chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-label="xT against iteration">
+      <svg className="objective-chart" viewBox={`0 0 ${width} ${height}`} role="img" aria-label="Objective against iteration">
       <text x={16} y={height / 2} className="chart-axis" transform={`rotate(-90 16 ${height / 2})`}>
-        xT
+        Objective
       </text>
       <text x={pad.left + plotWidth / 2} y={height - 8} className="chart-axis" textAnchor="middle">
         Iteration

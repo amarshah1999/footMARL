@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react'
 import { Pitch, computeViewBox, createPitchProjection } from '@withqwerty/campos-stadia'
 import { getFrame, getGame, listGames, scoreFrame, startPlan } from './api'
-import type { PlanExperiment, XtPlayer } from './api'
+import type { PlanExperiment, XtScore } from './api'
 import { ExperimentScreen } from './ExperimentScreen'
 import { alongIteration, ObjectiveChart, type SequencePoint } from './ObjectiveChart'
-import { configKey, defaultPlan, experimentCount, plannedTurns, rankSide, toAlgo, type Plan } from './plan'
+import { configKey, defaultPlan, experimentCount, plannedTurns, rankSide, type ExperimentChoice, type Plan } from './plan'
 import { clientToSvg, svgToMetres } from './coords'
 import { BALL_DRAG_ID, trackingMarks } from './TrackingMarks'
 import type { Ball, ExtractedFrame, GameCatalogItem, GameDetail, Side, SimFrame, Step } from './types'
@@ -19,6 +19,17 @@ const minZoom = 0.6
 const maxZoom = 12
 
 type PitchSource = 'tracking' | 'sequence'
+
+function signedTerm(weight: number, value: number) {
+  const sign = weight < 0 ? '−' : '+'
+  const magnitude = Math.abs(weight)
+  const body = magnitude === 1 ? value.toFixed(3) : `${magnitude} × ${value.toFixed(3)}`
+  return `${sign} ${body}`
+}
+
+function objectiveExpression(score: XtScore) {
+  return `${score.shot.toFixed(3)} ${signedTerm(score.weight, score.pressure)} ${signedTerm(score.pitch_weight, score.pitch)}`
+}
 
 function actorLabel(actor: Side | null, attacking: Side | null) {
   if (actor == null) return 'start'
@@ -68,8 +79,7 @@ function App() {
   const [playingSequence, setPlayingSequence] = useState(false)
   const [loadingFrame, setLoadingFrame] = useState(false)
   const [playerRadius, setPlayerRadius] = useState(1.15)
-  const [xt, setXt] = useState<number | null>(null)
-  const [xtPlayers, setXtPlayers] = useState<XtPlayer[] | null>(null)
+  const [score, setScore] = useState<XtScore | null>(null)
   const [attackingSide, setAttackingSide] = useState<Side | null>(null)
   const [baseline, setBaseline] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -383,28 +393,19 @@ function App() {
     setSource('sequence')
   }, [])
 
-  const onRunPlan = useCallback(() => {
+  const onRunPlan = useCallback((experiments: ExperimentChoice[]) => {
     const frame = extracted?.frame
     if (!frame?.ball || !attackingSide) {
       setPlanError('This frame has no ball or attacking team.')
       return
     }
-    const experiments = plannedTurns(plan).flatMap((iterations) =>
-      plan.attack.flatMap((attack) =>
-        plan.defence.map((defence) => ({
-          attack: toAlgo('attack', attack),
-          defence: toAlgo('defend', defence),
-          iterations,
-        })),
-      ),
-    )
     setPlanRunning(true)
     setPlanError(null)
     setPlayingFrame(false)
     setPlayingSequence(false)
     startPlan({
       frame: { ...frame, ball: frame.ball, attacking: attackingSide },
-      experiments,
+      experiments: experiments.map(({ attack, defence, iterations }) => ({ attack, defence, iterations })),
     })
       .then((body) => {
         setPlanResults(body.experiments)
@@ -425,22 +426,20 @@ function App() {
         setPlanError(caught instanceof Error ? caught.message : 'The experiments failed.')
       })
       .finally(() => setPlanRunning(false))
-  }, [attackingSide, extracted, plan, showSequence])
+  }, [attackingSide, extracted, showSequence])
 
   useEffect(() => {
     const frame = source === 'sequence' ? steps?.[stepIndex]?.frame : extracted?.frame
     if (!frame?.ball) {
-      setXt(null)
-      setXtPlayers(null)
+      setScore(null)
       return
     }
     const controller = new AbortController()
     const markBaseline = source === 'sequence' && stepIndex === 0
     scoreFrame({ ...frame, ball: frame.ball }, attackingSide, controller.signal)
       .then((body) => {
-        setXt(body.xt)
-        setXtPlayers(body.players)
-        if (markBaseline) setBaseline(body.xt)
+        setScore(body)
+        if (markBaseline) setBaseline(body.total)
       })
       .catch((caught: unknown) => {
         if (aborted(caught, controller.signal)) return
@@ -464,7 +463,7 @@ function App() {
           x: step.index === 0 ? 0 : alongIteration(step.index - 1),
           iteration: step.index === 0 ? 0 : Math.ceil(step.index / 2),
           kind: (step.index === 0 ? 'start' : step.actor === attackingSide ? 'attack' : 'defend') as SequencePoint['kind'],
-          xt: body.xt,
+          xt: body.total,
         })),
       ),
     )
@@ -503,8 +502,7 @@ function App() {
           ? `Frame ${extracted.frameId}${extracted.clock ? ` · ${extracted.clock}` : ''}`
           : 'Pitch'
   const atLastFrame = extracted?.nextFrameId == null
-  const rawXt = xtPlayers?.reduce((sum, player) => sum + player.xt, 0) ?? null
-  const rankedPlayers = xtPlayers ? [...xtPlayers].sort((a, b) => b.value - a.value) : null
+  const objective = score?.total ?? null
   sceneRef.current = { source, stepIndex, pitch }
 
   return (
@@ -653,12 +651,33 @@ function App() {
           </section>
         ) : null}
 
-        {rankedPlayers ? (
-          <section className="panel-section" aria-label="Expected threat">
+        {score ? (
+          <section className="panel-section" aria-label="Objective">
             <div className="section-head">
               <h2>Components</h2>
             </div>
-            <p className="hint">Each attacker, one second on, times the share of the goal they can see.</p>
+            <p className="hint">
+              Shot quality is raw xT. Defensive pressure is weighted at −0.1. Pitch control is positive when the
+              defence holds the dangerous space, and it is subtracted.
+            </p>
+            <div className="objective-parts">
+              <p className="stat is-shot">
+                <span>Shot quality</span>
+                <strong>{score.shot.toFixed(3)}</strong>
+              </p>
+              <p className="stat is-pressure">
+                <span>Defensive pressure</span>
+                <strong>{score.pressure.toFixed(3)}</strong>
+              </p>
+              <p className="stat is-pitch">
+                <span>Pitch control</span>
+                <strong>{score.pitch.toFixed(3)}</strong>
+              </p>
+              <p className="stat stat-sum">
+                <span>Sum</span>
+                <strong>{score.total.toFixed(3)}</strong>
+              </p>
+            </div>
             <div className="component-scroll">
               <table className="components">
                 <thead>
@@ -669,16 +688,18 @@ function App() {
                   </tr>
                 </thead>
                 <tbody>
-                  {rankedPlayers.map((player) => (
-                    <tr key={`${player.side}-${player.id}`} className="is-attack">
-                      <td>
-                        <span className={`swatch ${player.side}`} />
-                        {player.id}
-                      </td>
-                      <td>{player.xt.toFixed(3)}</td>
-                      <td>{player.open.toFixed(3)}</td>
-                    </tr>
-                  ))}
+                  {[...score.players]
+                    .sort((a, b) => b.value - a.value)
+                    .map((player) => (
+                      <tr key={`${player.side}-${player.id}`} className="is-attack">
+                        <td>
+                          <span className="swatch attack" />
+                          {player.id}
+                        </td>
+                        <td>{player.xt.toFixed(3)}</td>
+                        <td>{player.open.toFixed(3)}</td>
+                      </tr>
+                    ))}
                 </tbody>
               </table>
             </div>
@@ -702,14 +723,14 @@ function App() {
           </div>
           <div className="chrome-right">
             <div className="glass-chip xfcs-chip" aria-live="polite">
-              <span>xT</span>
-              <strong>{xt == null ? '—' : xt.toFixed(3)}</strong>
+              <span>Objective</span>
+              <strong>{objective == null ? '—' : objective.toFixed(3)}</strong>
               <em className="part">
-                {rawXt == null ? '—' : rawXt.toFixed(3)} before the goal is blocked
+                {score == null ? '—' : objectiveExpression(score)}
               </em>
-              {source === 'sequence' && baseline != null && xt != null ? (
-                <em className={xt - baseline < 0 ? 'down' : undefined}>
-                  {(xt - baseline >= 0 ? '+' : '') + (xt - baseline).toFixed(3)} from start
+              {source === 'sequence' && baseline != null && objective != null ? (
+                <em className={objective - baseline < 0 ? 'down' : undefined}>
+                  {(objective - baseline >= 0 ? '+' : '') + (objective - baseline).toFixed(3)} from start
                 </em>
               ) : null}
             </div>
@@ -727,10 +748,10 @@ function App() {
             </label>
             <ul className="legend glass-chip">
             <li>
-              <span className={`swatch ${attackingSide ?? 'home'}`} /> Attack
+              <span className="swatch attack" /> Attack
             </li>
             <li>
-              <span className={`swatch ${attackingSide === 'away' ? 'home' : 'away'}`} /> Defence
+              <span className="swatch defend" /> Defence
             </li>
             <li>
               <span className="swatch ball" /> Ball
@@ -802,7 +823,7 @@ function App() {
               </button>
             </div>
             <p className="hint">
-              xT from the opening frame, then after each move. Gold is the attacking team, blue is the defence.
+              Shot quality, minus 0.1 times defensive pressure, minus pitch control. Gold is the attacking team, blue is the defence.
             </p>
             <div className="dashboard-legend">
               <span>

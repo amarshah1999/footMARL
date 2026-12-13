@@ -91,7 +91,12 @@ export type XtPlayer = {
 }
 
 export type XtScore = {
-  xt: number
+  shot: number
+  pressure: number
+  weight: number
+  pitch: number
+  pitch_weight: number
+  total: number
   players: XtPlayer[]
 }
 
