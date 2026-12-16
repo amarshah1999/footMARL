@@ -37,7 +37,8 @@ function signedTerm(weight: number, value: number) {
 }
 
 function objectiveExpression(score: Score) {
-  return `${signedTerm(score.pressure_weight, score.pressure)} ${signedTerm(score.pitch_control_weight, score.pitch_control)}`
+  const expression = `${signedTerm(score.pressure_weight, score.pressure)} ${signedTerm(score.pitch_control_weight, score.pitch_control)}`
+  return expression.replace(/^\+ /, '')
 }
 
 function actorLabel(actor: Side | null, attacking: Side | null) {
@@ -426,7 +427,7 @@ function App() {
         )
         const winner = body.experiments
           .filter((result) => configKey('attack', result.attack, result.rounds) === bestAttack?.key)
-          .sort((a, b) => b.final_objective - a.final_objective)[0]
+          .sort((a, b) => a.final_objective - b.final_objective)[0]
         if (winner) showSequence(winner.steps)
       })
       .catch((caught: unknown) => {
@@ -652,8 +653,8 @@ function App() {
               <h2>Components</h2>
             </div>
             <p className="hint">
-              The objective is minus defensive pressure minus pitch control. Pitch control is positive when the
-              defence holds the dangerous space.
+              The objective is defensive pressure plus pitch control. The defence maximises it and the attack
+              minimises it. Pitch control is the threat-weighted space the defence holds.
             </p>
             <div className="objective-parts">
               <p className="stat is-pressure">
@@ -695,7 +696,7 @@ function App() {
                 {score == null ? '—' : objectiveExpression(score)}
               </em>
               {source === 'sequence' && baseline != null && objective != null ? (
-                <em className={objective - baseline < 0 ? 'down' : undefined}>
+                <em className={objective - baseline > 0 ? 'down' : undefined}>
                   {(objective - baseline >= 0 ? '+' : '') + (objective - baseline).toFixed(3)} from start
                 </em>
               ) : null}
@@ -789,7 +790,7 @@ function App() {
               </button>
             </div>
             <p className="hint">
-              Minus defensive pressure, minus pitch control. Gold is the attacking team, blue is the defence.
+              Defensive pressure plus pitch control. Gold is the attacking team, blue is the defence.
             </p>
             <div className="dashboard-legend">
               <span>

@@ -12,6 +12,7 @@ from app import configure_logging
 from app.convert import FrameJSON, to_row
 from app.skillcorner import DEMO_CORNER_FRAME_ID, DEMO_MATCH_ID, load_matches
 from footmarl import AnnealingAgent, Runner, StaticAgent
+from footmarl.core import Role, opponent
 
 
 def main() -> None:
@@ -26,12 +27,12 @@ def main() -> None:
     attacking = extracted["attackingSide"]
     start, pitch = to_row(FrameJSON.model_validate({**extracted["frame"], "attacking": attacking}))
     if args.agent == "anneal":
-        attacker = AnnealingAgent("attack", iterations=args.iterations, verbose=False)
-        defender = AnnealingAgent("defend", iterations=args.iterations, verbose=False)
+        attacker = AnnealingAgent(Role.ATTACK, iterations=args.iterations, verbose=False)
+        defender = AnnealingAgent(Role.DEFEND, iterations=args.iterations, verbose=False)
     else:
         attacker, defender = StaticAgent(), StaticAgent()
 
-    sides = {"attack": attacking, "defend": "away" if attacking == "home" else "home"}
+    sides = {Role.ATTACK: attacking, Role.DEFEND: opponent(attacking)}
     turns = Runner(attacker, defender, pitch).run(start, max_rounds=args.rounds)
     for index, turn in enumerate(turns):
         mover = f"{turn.mover} ({sides[turn.mover]})" if turn.mover else "start"

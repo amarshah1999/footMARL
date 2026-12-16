@@ -6,7 +6,8 @@ import pandas as pd
 from databallpy.optimization.optimization import Constraint
 from databallpy.optimization.simulated_annealing import SimulatedAnnealing
 
-from footmarl.objective import AgentObjective, OneFrameGame, Pitch, Role, Side
+from footmarl.core import OneFrameGame, Pitch, Role, Side
+from footmarl.objective import AgentObjective
 
 DEFAULT_ITERATIONS = 1000
 DEFAULT_STEP_SIZE_M = 0.5
@@ -36,7 +37,7 @@ class StaticAgent(Agent):
 
 
 class AnnealingAgent(Agent):
-    """Moves its team to maximize the objective (attack) or minimize it (defend).
+    """Moves its team to maximize the objective (defend) or minimize it (attack).
 
     Each proposal moves one player by up to `step_size_m` in x and in y. The
     move returned is the best row found within `iterations` proposals.
@@ -71,7 +72,7 @@ class AnnealingAgent(Agent):
             game=game,
             selected_frame_idx=0,
             objective_terms=[AgentObjective(row, pitch)],
-            weights=[-1.0 if self.role == "defend" else 1.0],
+            weights=[-1.0 if self.role == Role.ATTACK else 1.0],
             constraints=[_PitchBoundaryConstraint(pitch)],
             # The library names this for defenders, but it is just the columns it may move.
             defending_players_to_optimize=game.get_column_ids(team=side),

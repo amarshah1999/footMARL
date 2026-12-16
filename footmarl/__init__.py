@@ -2,6 +2,6 @@
 
 from footmarl.agents import Agent, AnnealingAgent, StaticAgent
 from footmarl.objective import objective_terms, total
-from footmarl.runner import Runner, Turn
+from footmarl.runner import Runner, AgentAction
 
-__all__ = ["Agent", "AnnealingAgent", "Runner", "StaticAgent", "Turn", "objective_terms", "total"]
+__all__ = ["Agent", "AnnealingAgent", "Runner", "StaticAgent", "AgentAction", "objective_terms", "total"]

@@ -16,7 +16,7 @@ from app.convert import FrameJSON, to_json, to_row
 from app.skillcorner import DEMO_MATCH_ID, Match, load_matches
 from footmarl import Agent, AnnealingAgent, Runner, StaticAgent, objective_terms
 from footmarl.agents import DEFAULT_ITERATIONS, DEFAULT_PATIENCE, DEFAULT_STEP_SIZE_M
-from footmarl.objective import Role
+from footmarl.core import Role, opponent
 
 configure_logging()
 app = FastAPI(title="footMARL")
@@ -96,14 +96,14 @@ def run_experiments(body: ExperimentsRequest) -> dict:
     attacking = body.frame.attacking
     if attacking is None:
         raise HTTPException(400, "the frame has no attacking team")
-    side_of = {"attack": attacking, "defend": "away" if attacking == "home" else "home", None: None}
+    side_of = {Role.ATTACK: attacking, Role.DEFEND: opponent(attacking), None: None}
     try:
         start, pitch = to_row(body.frame)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     results = []
     for index, experiment in enumerate(body.experiments):
-        runner = Runner(experiment.attack.build("attack"), experiment.defence.build("defend"), pitch)
+        runner = Runner(experiment.attack.build(Role.ATTACK), experiment.defence.build(Role.DEFEND), pitch)
         try:
             turns = runner.run(start, experiment.rounds)
         except ValueError as exc:

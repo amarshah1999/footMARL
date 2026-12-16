@@ -271,6 +271,6 @@ export function rankSide(
     mean: group.finals.reduce((sum, value) => sum + value, 0) / group.finals.length,
     opponents: group.finals.length,
   }))
-  ranked.sort((a, b) => (side === 'attack' ? b.mean - a.mean : a.mean - b.mean))
+  ranked.sort((a, b) => (side === 'attack' ? a.mean - b.mean : b.mean - a.mean))
   return ranked[0] ?? null
 }

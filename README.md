@@ -12,15 +12,16 @@ The agents shipped here use simulated annealing rather than a trained policy, be
 
 ```
 footmarl/          the framework: everything that runs an experiment
-  runner.py        Runner, Turn: the adversarial loop
+  runner.py        Runner, AgentAction: the adversarial loop
   agents.py        Agent, StaticAgent, AnnealingAgent (DataBallPy simulated annealing)
   objective.py     objective_terms() and total(): defensive pressure and pitch control
+  core.py          Side, Role, Pitch and the row helpers shared by the objective, agents and runner
 app/               everything around it
   skillcorner.py   SkillCorner open-data loader for data/games/
   convert.py       the UI's JSON frame <-> a databallpy tracking row
   server.py        FastAPI app used by the web UI
   __main__.py      python -m app demo
-data/games/        20 SkillCorner A-League matches
+data/games/        20 SkillCorner A-League matches (not saved in this repo)
 web/               Vite + React viewer and experiment planner
 ```
 
@@ -33,14 +34,16 @@ pip install -r requirements.txt
 python -m app --rounds 2 --iterations 60
 ```
 
+The data is missing from data/games, so you'll need to copy it in manually if running locally.
+
 The demo loads Sydney FC's corner (match 1996435, frame 42677) and plays two rounds of an annealing attacker against an annealing defender:
 
 ```
-step  0  start           objective -181.0440
-step  1  attack (home)   objective -180.7702
-step  2  defend (away)   objective -187.9064
-step  3  attack (home)   objective -182.8680
-step  4  defend (away)   objective -189.7275
+step  0  start           objective +181.0440
+step  1  attack (home)   objective +180.7702
+step  2  defend (away)   objective +187.9064
+step  3  attack (home)   objective +182.8680
+step  4  defend (away)   objective +189.7275
 ```
 
 `--agent static` plays two frozen teams instead. The run stops after three rounds with no change.
@@ -59,30 +62,31 @@ A frame is one databallpy tracking row (a `pandas.Series`): `ball_x`, `ball_y`, 
 ```python
 import pandas as pd
 from footmarl import AnnealingAgent, Runner, StaticAgent
+from footmarl.core import Role
 
 start = pd.Series({
     "ball_x": 51.5, "ball_y": 33.5, "team_possession": "home",
     "home_9_x": 45.0, "home_9_y": 2.0, "home_9_vx": 0.0, "home_9_vy": 0.0,
     "away_1_x": 52.0, "away_1_y": 0.0, "away_1_vx": 0.0, "away_1_vy": 0.0,
 })
-runner = Runner(AnnealingAgent("attack", iterations=500), StaticAgent(), pitch=(105.0, 68.0))
-turns = runner.run(start, max_rounds=8)
-[turn.objective for turn in turns]   # one value per turn
-turns[-1].row                        # the final positions
+runner = Runner(AnnealingAgent(Role.ATTACK, iterations=500), StaticAgent(), pitch=(105.0, 68.0))
+actions = runner.run(start, max_rounds=8)
+[action.objective for action in actions]   # one value per action
+actions[-1].row                            # the final positions
 ```
 
-Each round, the attacker moves its team, then the defender sees that row and moves its team. Turn 0 is the starting row, so a full run has `1 + 2 * max_rounds` turns. Each turn records who moved (`mover` is `"attack"`, `"defend"` or `None`), the row after the move, and its objective. The run stops early after three rounds in which neither move changes the objective by more than `1e-6`. Pass `objective=` to `Runner` to optimise something other than the default.
+Each round, the attacker moves its team, then the defender sees that row and moves its team. `run` returns a list of `AgentAction`s: the starting row, then one per move, so a full run has `1 + 2 * max_rounds` entries. Each records who moved (`mover` is `Role.ATTACK`, `Role.DEFEND` or `None` for the starting row), the row after the move, and its objective. The run stops early after three rounds in which neither move changes the objective by more than `1e-6`. Pass `objective=` to `Runner` to optimise something other than the default.
 
 ### The objective
 
 `total(row, pitch)` is
 
-    total = -pressure - pitch_control
+    total = pressure + pitch_control
 
 - **Pressure** is DataBallPy's `PressureObjective`: the mean pressure on the attackers, with a 9 m front distance.
-- **Pitch control** is DataBallPy's `WeightedPitchControlObjective`, weighted by open-play xT. It is positive when the defence holds more of the high-threat space.
+- **Pitch control** is DataBallPy's `WeightedPitchControlObjective`, weighted by open-play xT. It is the xT-weighted share of the pitch the defence controls, so higher means the defence holds more of the dangerous space.
 
-The attacker maximises the total and the defender minimises it. Both terms and their weights are defined once, by name, in `objective_terms(row, pitch)`. `total(row, pitch)` is their weighted sum, and `POST /score` returns each term's value and weight alongside it. `AgentObjective(start, pitch)` wraps them as a single DataBallPy objective term that measures the change from a starting row. `AnnealingAgent` hands that term to DataBallPy's `SimulatedAnnealing` with weight +1 for the attacker and -1 for the defender. So an agent optimises exactly what the runner scores.
+The attacker minimises the total and the defender maximises it. Both terms and their weights are defined once, by name, in `objective_terms(row, pitch)`. `total(row, pitch)` is their weighted sum, and `POST /score` returns each term's value and weight alongside it. `AgentObjective(start, pitch)` wraps them as a single DataBallPy objective term that measures the change from a starting row. `AnnealingAgent` hands that term to DataBallPy's `SimulatedAnnealing` with weight -1 for the attacker and +1 for the defender. So an agent optimises exactly what the runner scores.
 
 ### Adding an agent
 
@@ -90,13 +94,13 @@ Subclass `Agent`. `act` receives the current row, the side to move and the pitch
 
 ```python
 from footmarl import Agent
-from footmarl.objective import player_columns
+from footmarl.core import Side, player_columns
 
 class StepForward(Agent):
     def act(self, row, side, pitch):
         moved = row.copy()
         for column in player_columns(row, side):
-            moved[column + "_x"] += 1 if side == "home" else -1
+            moved[column + "_x"] += 1 if side == Side.HOME else -1
         return moved
 ```
 

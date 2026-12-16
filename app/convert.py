@@ -2,14 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Literal
-
 import pandas as pd
 from pydantic import BaseModel
 
-from footmarl.objective import Pitch, player_columns
-
-SIDES = ("home", "away")
+from footmarl.core import Pitch, Side, player_columns
 
 
 class PlayerJSON(BaseModel):
@@ -33,7 +29,7 @@ class FrameJSON(BaseModel):
     ball: BallJSON
     pitch_length: float = 105.0
     pitch_width: float = 68.0
-    attacking: Literal["home", "away"] | None = None
+    attacking: Side | None = None
 
 
 def to_row(frame: FrameJSON) -> tuple[pd.Series, Pitch]:
@@ -44,7 +40,7 @@ def to_row(frame: FrameJSON) -> tuple[pd.Series, Pitch]:
         "ball_z": frame.ball.z,
         "team_possession": frame.attacking,
     }
-    for side in SIDES:
+    for side in Side:
         seen: set[str] = set()
         for player in getattr(frame, side):
             if not player.id.isdigit() or player.id in seen:
@@ -65,11 +61,11 @@ def to_json(row: pd.Series, pitch: Pitch) -> dict:
     frame: dict = {
         "pitch_length": pitch[0],
         "pitch_width": pitch[1],
-        "attacking": possession if possession in SIDES else None,
+        "attacking": possession if possession in Side else None,
         "ball": {"x": float(row["ball_x"]), "y": float(row["ball_y"]), "z": float(row.get("ball_z", 0.0))},
     }
-    for side in SIDES:
-        frame[side] = [
+    for side in Side:
+        frame[side.value] = [
             {
                 "id": column.removeprefix(f"{side}_"),
                 "x": float(row[column + "_x"]),

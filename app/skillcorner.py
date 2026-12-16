@@ -15,6 +15,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from footmarl.core import Side, opponent
+
 FRAME_RATE = 10
 DEMO_MATCH_ID = "1996435"
 DEMO_CORNER_FRAME_ID = 42677
@@ -42,7 +44,7 @@ def match_clock(timestamp: str | None) -> str | None:
 
 @dataclass
 class RosterEntry:
-    side: str
+    side: Side
     shirt: str
 
 
@@ -50,14 +52,14 @@ class RosterEntry:
 class Corner:
     first_contact_frame: int
     end_frame: int
-    attacking: str
+    attacking: Side
 
 
 @dataclass
 class PossessionPhase:
     start_frame: int
     end_frame: int
-    team_in_possession: str
+    team_in_possession: Side
 
 
 class Match:
@@ -78,7 +80,7 @@ class Match:
         home_team_id = self.info["home_team"]["id"]
         self.roster: dict[int, RosterEntry] = {
             int(player["id"]): RosterEntry(
-                "home" if player["team_id"] == home_team_id else "away",
+                Side.HOME if player["team_id"] == home_team_id else Side.AWAY,
                 str(player["number"]),
             )
             for player in self.info["players"]
@@ -215,7 +217,7 @@ class Match:
             handle.seek(self.line_offsets[position])
             return json.loads(handle.readline())
 
-    def attacking_side(self, frame_id: int) -> str | None:
+    def attacking_side(self, frame_id: int) -> Side | None:
         """The team taking the corner that covers this frame, else the team in possession.
 
         A corner covers the frames from `CORNER_LEAD_IN_FRAMES` before its first
@@ -238,7 +240,7 @@ class Match:
         )
         return nearest.attacking
 
-    def _team_in_possession(self, frame_id: int) -> str | None:
+    def _team_in_possession(self, frame_id: int) -> Side | None:
         if self._phases is None:
             self._phases = self._read_phases()
         for phase in self._phases:
@@ -256,7 +258,7 @@ class Match:
                 PossessionPhase(
                     int(row["frame_start"]),
                     int(row["frame_end"]),
-                    "home" if row["team_in_possession_id"] == home_team_id else "away",
+                    Side.HOME if row["team_in_possession_id"] == home_team_id else Side.AWAY,
                 )
                 for row in csv.DictReader(handle)
                 if row["frame_start"] and row["frame_end"] and row["team_in_possession_id"]
@@ -280,11 +282,8 @@ class Match:
                 start_type = row["start_type"]
                 if start_type not in {"corner_reception", "corner_interception"}:
                     continue
-                possessor = "home" if row["team_id"] == home_team_id else "away"
-                if start_type == "corner_reception":
-                    attacking = possessor
-                else:
-                    attacking = "away" if possessor == "home" else "home"
+                possessor = Side.HOME if row["team_id"] == home_team_id else Side.AWAY
+                attacking = possessor if start_type == "corner_reception" else opponent(possessor)
                 first_contact = int(row["frame_start"])
                 end = int(row["frame_end"] or first_contact)
                 corners.append(Corner(first_contact, max(first_contact, end), attacking))
@@ -326,7 +325,7 @@ class Match:
                 "vx": round(vx, 2),
                 "vy": round(vy, 2),
             }
-            (home if roster_entry.side == "home" else away).append(row)
+            (home if roster_entry.side == Side.HOME else away).append(row)
         home.sort(key=lambda row: int(row["id"]))
         away.sort(key=lambda row: int(row["id"]))
 
