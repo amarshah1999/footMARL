@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { PlanExperiment } from './api'
+import type { ExperimentResult } from './api'
 import { ObjectiveChart } from './ObjectiveChart'
 import {
   choiceCards,
@@ -7,17 +7,17 @@ import {
   createSetup,
   normalizeSetup,
   expandPlan,
-  pointsFromSeries,
+  pointsFromSteps,
   sameSetup,
   rankSide,
   sideSummary,
-  type AlgoPayload,
+  type AgentConfig,
   type ExperimentChoice,
   type Plan,
   type Setup,
   type SetupKind,
 } from './plan'
-import type { Side, Step } from './types'
+import type { Step } from './types'
 
 const MAX_EXPERIMENTS = 24
 
@@ -107,8 +107,8 @@ function ChoiceStats({
   item,
   items,
 }: {
-  item: { attack: AlgoPayload; defence: AlgoPayload; iterations: number }
-  items: { attack: AlgoPayload; defence: AlgoPayload; iterations: number }[]
+  item: { attack: AgentConfig; defence: AgentConfig; rounds: number }
+  items: { attack: AgentConfig; defence: AgentConfig; rounds: number }[]
 }) {
   const card = choiceCards(item, items)
   return (
@@ -125,10 +125,10 @@ function ChoiceStats({
           ))}
         </div>
       ))}
-      {card.iterations ? (
+      {card.rounds ? (
         <p className="stat stat-iterations">
-          <strong>{card.iterations.value}</strong>
-          <span>{card.iterations.label}</span>
+          <strong>{card.rounds.value}</strong>
+          <span>{card.rounds.label}</span>
         </p>
       ) : null}
     </div>
@@ -155,7 +155,6 @@ function SetupEditor({
           value={current.kind}
           onChange={(event) => onChange({ ...current, kind: event.target.value as SetupKind })}
         >
-          <option value="rl">RL</option>
           <option value="anneal">Annealing</option>
           <option value="static">Static</option>
         </select>
@@ -209,17 +208,15 @@ export function ExperimentScreen({
   results,
   running,
   error,
-  attacking,
   onPlan,
   onClose,
   onRun,
   onShow,
 }: {
   plan: Plan
-  results: PlanExperiment[] | null
+  results: ExperimentResult[] | null
   running: boolean
   error: string | null
-  attacking: Side
   onPlan: (plan: Plan) => void
   onClose: () => void
   onRun: (experiments: ExperimentChoice[]) => void
@@ -249,17 +246,17 @@ export function ExperimentScreen({
     ? {
         attack: rankSide(
           results.map((result) => ({
-            key: configKey('attack', result.attack, result.iterations),
-            label: sideSummary('attack', result.attack, result.iterations, results),
-            finalXt: result.final_xt,
+            key: configKey('attack', result.attack, result.rounds),
+            label: sideSummary('attack', result.attack, result.rounds, results),
+            finalXt: result.final_objective,
           })),
           'attack',
         ),
         defence: rankSide(
           results.map((result) => ({
-            key: configKey('defend', result.defence, result.iterations),
-            label: sideSummary('defence', result.defence, result.iterations, results),
-            finalXt: result.final_xt,
+            key: configKey('defend', result.defence, result.rounds),
+            label: sideSummary('defence', result.defence, result.rounds, results),
+            finalXt: result.final_objective,
           })),
           'defence',
         ),
@@ -304,7 +301,7 @@ export function ExperimentScreen({
           <button
             type="button"
             className="icon-btn"
-            onClick={() => onPlan({ ...plan, attack: [...plan.attack, createSetup(plan.attack.at(-1)?.kind ?? 'rl')] })}
+            onClick={() => onPlan({ ...plan, attack: [...plan.attack, createSetup(plan.attack.at(-1)?.kind ?? 'anneal')] })}
           >
             Add attacking setup
           </button>
@@ -326,7 +323,7 @@ export function ExperimentScreen({
             type="button"
             className="icon-btn"
             onClick={() =>
-              onPlan({ ...plan, defence: [...plan.defence, createSetup(plan.defence.at(-1)?.kind ?? 'rl')] })
+              onPlan({ ...plan, defence: [...plan.defence, createSetup(plan.defence.at(-1)?.kind ?? 'anneal')] })
             }
           >
             Add defending setup
@@ -411,8 +408,8 @@ export function ExperimentScreen({
         ) : null}
         {results ? <div className="experiment-grid">
           {results?.map((result) => {
-            const attackKey = configKey('attack', result.attack, result.iterations)
-            const defenceKey = configKey('defend', result.defence, result.iterations)
+            const attackKey = configKey('attack', result.attack, result.rounds)
+            const defenceKey = configKey('defend', result.defence, result.rounds)
             const bestAttack = ranked?.attack?.key === attackKey
             const bestDefence = ranked?.defence?.key === defenceKey
             const mark = bestAttack && bestDefence ? 'is-best-both' : bestAttack ? 'is-best-attack' : bestDefence ? 'is-best-defence' : ''
@@ -420,10 +417,10 @@ export function ExperimentScreen({
               <article key={result.index} className={`experiment-card ${mark}`}>
                 <ChoiceStats item={result} items={results} />
                 <p className="hint">
-                  {iterationCaption((result.xt.length - 1) / 2, result.iterations)} · final objective{' '}
-                  {result.final_xt.toFixed(3)}
+                  {iterationCaption((result.objective.length - 1) / 2, result.rounds)} · final objective{' '}
+                  {result.final_objective.toFixed(3)}
                 </p>
-                <ObjectiveChart points={pointsFromSeries(result.xt, attacking)} />
+                <ObjectiveChart points={pointsFromSteps(result.steps)} />
                 <button type="button" className="icon-btn" onClick={() => onShow(result.steps)}>
                   Show on pitch
                 </button>

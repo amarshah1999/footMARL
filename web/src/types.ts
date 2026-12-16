@@ -56,5 +56,7 @@ export type ExtractedFrame = {
 export type Step = {
   index: number
   actor: Side | null
+  role: 'attack' | 'defend' | null
+  objective: number
   frame: SimFrame
 }

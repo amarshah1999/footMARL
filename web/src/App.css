@@ -269,70 +269,12 @@
   border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
 
-.objective-parts .is-shot span {
-  color: #f6c945;
-}
-
 .objective-parts .is-pressure span {
   color: #7eb6ff;
 }
 
-.objective-parts .is-pitch {
-  grid-column: 1 / -1;
-}
-
 .objective-parts .is-pitch span {
   color: #c5d6c5;
-}
-
-.objective-parts + .component-scroll {
-  margin-top: 14px;
-}
-
-.component-scroll {
-  max-height: 280px;
-  overflow: auto;
-}
-
-.components {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.components th {
-  position: sticky;
-  top: 0;
-  padding: 0 4px 6px 0;
-  background: #141c17;
-  color: #8aa08a;
-  font-size: 10px;
-  font-weight: 650;
-  letter-spacing: 0.06em;
-  text-align: right;
-  text-transform: uppercase;
-}
-
-.components th:first-child,
-.components td:first-child {
-  text-align: left;
-}
-
-.components td {
-  padding: 3px 4px 3px 0;
-  text-align: right;
-  color: #d5e2d5;
-}
-
-.components tr.is-attack td {
-  color: #f3f7f3;
-}
-
-.components .swatch {
-  width: 8px;
-  height: 8px;
-  margin-right: 6px;
 }
 
 .legend {

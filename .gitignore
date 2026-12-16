@@ -6,3 +6,5 @@ web/dist/
 .env
 .envrc
 .cache/
+.DS_Store
+data/
