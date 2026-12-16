@@ -86,7 +86,7 @@ Each round, the attacker moves its team, then the defender sees that row and mov
 - **Pressure** is DataBallPy's `PressureObjective`: the mean pressure on the attackers, with a 9 m front distance.
 - **Pitch control** is DataBallPy's `WeightedPitchControlObjective`, weighted by open-play xT. It is the xT-weighted share of the pitch the defence controls, so higher means the defence holds more of the dangerous space.
 
-The attacker minimises the total and the defender maximises it. Both terms and their weights are defined once, by name, in `objective_terms(row, pitch)`. `total(row, pitch)` is their weighted sum, and `POST /score` returns each term's value and weight alongside it. `AgentObjective(start, pitch)` wraps them as a single DataBallPy objective term that measures the change from a starting row. `AnnealingAgent` hands that term to DataBallPy's `SimulatedAnnealing` with weight -1 for the attacker and +1 for the defender. So an agent optimises exactly what the runner scores.
+The attacker minimises the total and the defender maximises it.
 
 ### Adding an agent
 
@@ -135,5 +135,3 @@ The API speaks JSON frames, which `app/convert.py` turns into rows with `<side>_
   ]
 }
 ```
-
-Each result has `objective` (one value per turn), `final_objective`, `stopped_early`, and `steps`. Each step is `{ index, actor, role, objective, frame }`, where `actor` is the side that moved (`null` for the starting frame).
